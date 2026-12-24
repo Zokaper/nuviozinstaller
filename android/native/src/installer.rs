@@ -3,14 +3,13 @@
 use crate::pairing::{Failure, Store};
 use idevice::{IdeviceService, provider::IdeviceProvider};
 use isideload::{
-    anisette::remote_v3::RemoteV3AnisetteProvider,
     auth::apple_account::{AppleAccount, TwoFactorCallbackParams, TwoFactorCallbackResponse},
     dev::{
-        certificates::DevelopmentCertificate, developer_session::DeveloperSession,
-        devices::DevicesApi,
+        certificates::{CertificatesApi, DevelopmentCertificate}, developer_session::DeveloperSession,
+        devices::DevicesApi, teams::TeamsApi,
     },
-    sideload::{SideloaderBuilder, builder::MaxCertsBehavior},
-    util::{callbacks::MaxCertsCallbackBox, storage::SideloadingStorage},
+    sideload::{SideloaderBuilder, builder::MaxCertsBehavior, sideloader::Sideloader},
+    util::{callbacks::{ExtensionsBehaviorCallbackBox, MaxCertsCallbackBox}, storage::SideloadingStorage},
 };
 use jni::{
     JNIEnv, JavaVM,
@@ -76,14 +75,6 @@ const CONFIG_URL: &str = "https://raw.githubusercontent.com/Zokaper/nuvio-z/main
 const ALLOWED_DOWNLOADS: &str = "https://github.com/Zokaper/nuvio-z/releases/download/";
 const STABLE_BUNDLE: &str = "com.nuvio.app.z";
 const DEBUG_BUNDLE: &str = "com.nuvio.app.z.debug";
-const SERVERS: &[&str] = &[
-    "https://new.ani.sidestore.io",
-    "https://mac-ani.jkcoxson.com",
-    "https://ani3.stikstore.app",
-    "https://ani.jkcoxson.com",
-    "https://ani2.stikstore.app",
-];
-
 #[derive(Clone)]
 pub struct SigningStorage {
     vm: Arc<JavaVM>,
@@ -147,7 +138,8 @@ impl SideloadingStorage for SigningStorage {
             .retrieve_data(key)?
             .map(|v| String::from_utf8_lossy(&v).into_owned()))
     }
-    fn delete(&self, key: &str) -> Result<(), rootcause::Report> {
+    fn delete(&self, key: &str) -> Result<bool, rootcause::Report> {
+        let existed = self.retrieve_data(key)?.is_some();
         self.call(|env, obj| {
             let key = env.new_string(key)?;
             env.call_method(
@@ -156,7 +148,7 @@ impl SideloadingStorage for SigningStorage {
                 "(Ljava/lang/String;)V",
                 &[JValue::Object(&key)],
             )?;
-            Ok(())
+            Ok(existed)
         })
     }
 }
@@ -168,6 +160,8 @@ pub struct Request {
     storage: SigningStorage,
     /// Nuvio Z Debug instead of Nuvio Z (the installer's hidden Debug switch).
     debug: bool,
+    /// Repair: only over the copy already there, never a second one signed by another account next to it.
+    repair: bool,
 }
 impl Request {
     pub fn from_java(env: &mut JNIEnv, object: JObject) -> Result<Self, Failure> {
@@ -206,6 +200,10 @@ impl Request {
             .get_field(&object, "debugBuild", "Z")
             .and_then(|v| v.z())
             .map_err(|_| ("install_input", "Build choice unavailable"))?;
+        let repair = env
+            .get_field(&object, "repair", "Z")
+            .and_then(|v| v.z())
+            .map_err(|_| ("install_input", "Repair choice unavailable"))?;
         let storage = env
             .get_field(&object, "signingStore", "Lcom/nuvio/usbprobe/PairingStore;")
             .and_then(|v| v.l())
@@ -235,6 +233,7 @@ impl Request {
                 object,
             },
             debug,
+            repair,
         })
     }
 }
@@ -318,7 +317,9 @@ fn hex(bytes: &[u8]) -> String {
 }
 fn safe_failure(stage: &'static str, error: impl std::fmt::Display) -> Failure {
     let text = error.to_string().to_lowercase();
-    let message = if text.contains("7460") || text.contains("certificate limit") {
+    let message = if crate::identity::refused(&text) {
+        "Apple refused this device's sign-in identity; no attempt was made on the account"
+    } else if text.contains("7460") || text.contains("certificate limit") {
         "Apple certificate limit; no certificate was revoked without an explicit choice"
     } else if text.contains("20101") || text.contains("20970") || text.contains("password") {
         "Apple rejected the account/password; enter it again directly in the app"
@@ -350,6 +351,10 @@ pub fn error_kind(message: &str) -> &'static str {
         "wrongCode"
     } else if message.contains("refused this anisette") {
         "refused"
+    } else if message.contains("refused this device's sign-in identity") {
+        "identityRejected"
+    } else if message.contains("different Apple Account") {
+        "otherAccount"
     } else if message.contains("cancelled") {
         "cancelled"
     } else if message.contains("Network/device request failed") {
@@ -477,6 +482,47 @@ async fn download(request: &Request) -> Result<PathBuf, Failure> {
     Ok(path)
 }
 
+type Signer = Sideloader<MaxCertsCallbackBox, ExtensionsBehaviorCallbackBox>;
+
+/// The name desktop and the iPhone make their certificates under (core/src/account.rs, MACHINE_NAME).
+const MACHINE_NAME: &str = "Nuvio Z Installer";
+/// What this installer called its own up to 3.1.0-alpha.1. isideload only finds a certificate again under its name.
+const OLD_MACHINE_NAME: &str = "Nuvio Z Android Installer experiment";
+
+/// The old name while this phone's key still has a certificate under it, so a repair doesn't use up another one.
+async fn certificate_name(session: &mut DeveloperSession, request: &Request) -> String {
+    let had_key = request.storage
+        .retrieve_data(&format!("{}/key", hex(&Sha256::digest(request.email.as_bytes()))))
+        .ok().flatten().is_some();
+    let old = async {
+        let team = session.list_teams().await.ok()?.into_iter().next()?;
+        let certs = session.list_ios_certs(&team).await.ok()?;
+        certs.iter().any(|c| c.machine_name.as_deref() == Some(OLD_MACHINE_NAME)).then_some(())
+    };
+    if had_key && old.await.is_some() { OLD_MACHINE_NAME.into() } else { MACHINE_NAME.into() }
+}
+
+fn is_debug(id: &str) -> bool {
+    id.to_lowercase().starts_with(DEBUG_BUNDLE)
+}
+
+fn is_stable(id: &str) -> bool {
+    let id = id.to_lowercase();
+    id == STABLE_BUNDLE || (id.starts_with(&format!("{STABLE_BUNDLE}.")) && !id.starts_with(DEBUG_BUNDLE))
+}
+
+/// The bundle ids of the apps on the iPhone.
+async fn installed_apps(provider: &crate::pairing::IdentifiedProvider<'_>, stage: &'static str) -> Result<Vec<String>, Failure> {
+    let apps = tokio::time::timeout(Duration::from_secs(20), async {
+        let mut proxy = idevice::installation_proxy::InstallationProxyClient::connect(provider).await?;
+        proxy.get_apps(Some("User"), None).await
+    })
+    .await
+    .map_err(|_| (stage, "The iPhone didn't list its apps in time"))?
+    .map_err(|e| safe_failure(stage, e))?;
+    Ok(apps.keys().cloned().collect())
+}
+
 pub async fn perform(
     raw: &dyn IdeviceProvider,
     pair_store: &mut dyn Store,
@@ -488,25 +534,22 @@ pub async fn perform(
     crate::installer_vfs::configure(request.cache.clone());
     let provider = crate::pairing::saved_provider(raw, pair_store).await?;
     let mut last = None;
-    let pinned = request.storage.retrieve("anisette_server").ok().flatten();
-    let mut order: Vec<&str> = SERVERS.to_vec();
-    if let Some(pinned) = pinned.as_deref() {
-        if SERVERS.contains(&pinned) {
-            order.retain(|s| *s != pinned);
-            order.insert(0, pinned);
-        }
-    }
+    // The same rules as desktop's core/src/account.rs: this device's identity stays on the server that made it, with
+    // the client info it was made with, and one that Apple refuses is replaced.
+    let signing = crate::identity::Signing::current().await;
+    let pinned = request.storage.retrieve(crate::identity::SERVER).ok().flatten();
+    let order = crate::identity::server_order(&signing.servers, pinned.as_deref(), crate::identity::exists(&request.storage), false);
     let mut signed_in = None;
-    for server in order {
+    let mut index = 0;
+    while let Some(server) = order.get(index) {
+        index += 1;
         status(
             "apple_sign_in",
             "Connecting to Apple through the existing isideload sign-in flow",
         );
-        let anisette = RemoteV3AnisetteProvider::default()
-            .map_err(|e| safe_failure("apple_sign_in", e))?
-            .set_serial_number("0".into())
-            .set_storage(Box::new(request.storage.clone()))
-            .set_url(server);
+        let had_identity = crate::identity::exists(&request.storage);
+        let anisette = crate::identity::provider(Box::new(request.storage.clone()), server, &signing.client)
+            .map_err(|e| safe_failure("apple_sign_in", e))?;
         let mut account = match AppleAccount::builder(request.email.as_str())
             .anisette_provider(anisette)
             .build()
@@ -542,7 +585,7 @@ pub async fn perform(
         loop {
             match account.login(request.password.as_str(), callback).await {
                 Ok(()) => {
-                    let _ = request.storage.store("anisette_server", server);
+                    let _ = request.storage.store(crate::identity::SERVER, server);
                     signed_in = Some(account);
                     break;
                 }
@@ -552,6 +595,17 @@ pub async fn perform(
                     if !retried && (details.contains("-22410") || details.contains("-22421")) {
                         retried = true;
                         continue;
+                    }
+                    if crate::identity::refused(&details) {
+                        crate::identity::reset(&request.storage)
+                            .map_err(|e| safe_failure("apple_sign_in", e))?;
+                        // The saved identity was refused: the same server again, with a new one. A new one refused
+                        // too means this server's don't work today: the next.
+                        if had_identity {
+                            index -= 1;
+                        }
+                        last = Some(safe);
+                        break;
                     }
                     if details.contains("-80045")
                         || details.contains("502")
@@ -578,6 +632,8 @@ pub async fn perform(
     let session = DeveloperSession::from_account(&mut account)
         .await
         .map_err(|e| safe_failure("apple_developer", e))?;
+    let mut session = session;
+    let machine = certificate_name(&mut session, &request).await;
     let max_certs: MaxCertsCallbackBox = Box::new(|certs: Vec<DevelopmentCertificate>| {
         Box::pin(async move {
             let mut serials = Vec::new();
@@ -617,8 +673,8 @@ pub async fn perform(
                 .flatten())
         })
     });
-    let mut signer = SideloaderBuilder::new(session, request.email.to_string())
-        .machine_name("Nuvio Z Android Installer experiment".into())
+    let mut signer: Signer = SideloaderBuilder::new(session, request.email.to_string())
+        .machine_name(machine)
         .storage(Box::new(request.storage.clone()))
         .max_certs_behavior(MaxCertsBehavior::Prompt(max_certs))
         .build();
@@ -631,6 +687,13 @@ pub async fn perform(
         .ensure_device_registered(&team, "Nuvio Z iPhone", &provider.udid, None)
         .await
         .map_err(|e| safe_failure("register_device", e))?;
+    if request.repair {
+        let ours = |id: &&String| if request.debug { is_debug(id) } else { is_stable(id) };
+        let apps = installed_apps(&provider, "signing").await?;
+        if apps.iter().find(ours).is_some_and(|id| crate::identity::signed_by_another(id, &team.team_id)) {
+            return Err(("signing", "This Nuvio Z was installed with a different Apple Account"));
+        }
+    }
     let name = if request.debug { "Nuvio Z Debug" } else { "Nuvio Z" };
     status("signing", format!("Signing {name}: 0%"));
     let (signed, _) = signer
@@ -792,23 +855,11 @@ pub async fn place_again(
     request: Request,
 ) -> Result<(), Failure> {
     let provider = crate::pairing::saved_provider(raw, pair_store).await?;
-    let apps = tokio::time::timeout(Duration::from_secs(20), async {
-        let mut proxy = idevice::installation_proxy::InstallationProxyClient::connect(&provider).await?;
-        proxy.get_apps(Some("User"), None).await
-    })
-    .await
-    .map_err(|_| ("handoff", "The iPhone didn't list its apps in time"))?
-    .map_err(|e| safe_failure("handoff", e))?;
-    let is_debug = |id: &String| id.to_lowercase().starts_with(DEBUG_BUNDLE);
-    let is_stable = |id: &String| {
-        let id = id.to_lowercase();
-        id == STABLE_BUNDLE || (id.starts_with(&format!("{STABLE_BUNDLE}.")) && !id.starts_with(DEBUG_BUNDLE))
-    };
-    let preferred: Vec<&String> = apps.keys().filter(|id| if request.debug { is_debug(id) } else { is_stable(id) }).collect();
-    let bundle = preferred
-        .first()
-        .copied()
-        .or_else(|| apps.keys().find(|id| is_debug(id) || is_stable(id)))
+    let apps = installed_apps(&provider, "handoff").await?;
+    let bundle = apps
+        .iter()
+        .find(|id| if request.debug { is_debug(id) } else { is_stable(id) })
+        .or_else(|| apps.iter().find(|id| is_debug(id) || is_stable(id)))
         .ok_or(("handoff", "Nuvio Z isn't on this iPhone"))?
         .clone();
     status("self_refresh_handoff", "Adding Nuvio Z's connection file again");

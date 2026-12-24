@@ -295,7 +295,7 @@ final class InstallerBridge {
             return;
         }
         char[] password = typed.toCharArray();
-        InstallRequest request = new InstallRequest(context, email, password, debug);
+        InstallRequest request = new InstallRequest(context, email, password, debug, args.optBoolean("repair"));
         whenIdle(() -> {
             signInCall = id;
             pendingEmail = email;

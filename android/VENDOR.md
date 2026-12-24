@@ -51,17 +51,17 @@ uses idevice. No idevice crate or production installer files are patched. Detail
 limits: [PHASE2-DESIGN.md](PHASE2-DESIGN.md).
 
 
-## isideload 0.4.6: Android HTTPS client (0.5.2)
+## isideload 0.6.4: Android HTTPS client (first vendored at 0.4.6 for 0.5.2)
 
 `native/vendor/isideload` retains `src/`, `Cargo.toml`, `Cargo.toml.orig` and README from the
-published **isideload 0.4.6** crate, the same version used by the desktop installer.
+published **isideload 0.6.4** crate, the same version used by the desktop installer.
 
-- Source: https://static.crates.io/crates/isideload/isideload-0.4.6.crate
-- Archive SHA-256: `473bde4da71c72bcf5f1cf77acfffdf4b879b65ef989c19f8cb4c3e9ea758a76`
+- Source: https://static.crates.io/crates/isideload/isideload-0.6.4.crate
+- Archive SHA-256: `8dfa79c8a03726544c1a5d01036a3fc2706b793d8827729a8c6eabe2ffe2de3c`
 - Upstream: https://github.com/nab138/isideload
-- Published crate's VCS revision: `8ca39b6203263e539408986e546c42e7c1cc3699` (`isideload/`).
+- Published crate's VCS revision: `aa13fece9b77eee5f16c682a1e36d3306a9befc9` (`isideload/`).
 - MIT license. The crate archive omits LICENSE; it is retained here from the same revision's
-  [repository LICENSE](https://github.com/nab138/isideload/blob/8ca39b6203263e539408986e546c42e7c1cc3699/LICENSE).
+  [repository LICENSE](https://github.com/nab138/isideload/blob/aa13fece9b77eee5f16c682a1e36d3306a9befc9/LICENSE).
 
 Two files are adapted:
 

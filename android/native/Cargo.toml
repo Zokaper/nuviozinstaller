@@ -25,8 +25,8 @@ serde_json = "1"
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
 plist = "1"
-isideload = { path = "vendor/isideload", version = "=0.4.6", default-features = false, features = ["install", "tokio-mt"] }
-rootcause = "0.12"
+isideload = { path = "vendor/isideload", version = "=0.6.4", default-features = false, features = ["install", "tokio-mt"] }
+rootcause = "0.13"
 reqwest = { version = "0.13", default-features = false, features = ["json", "gzip", "rustls-no-provider", "http2", "charset", "system-proxy"] }
 sha2 = "0.11"
 zeroize = "1"

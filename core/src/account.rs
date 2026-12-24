@@ -4,11 +4,10 @@
 //! Apple through the anisette server. Nothing here stores or logs it, and the installer installs no
 //! tracing subscriber, so isideload's own logging goes nowhere.
 use isideload::{
-    anisette::remote_v3::RemoteV3AnisetteProvider,
     auth::apple_account::AppleAccount,
-    dev::{certificates::DevelopmentCertificate, developer_session::DeveloperSession},
+    dev::{certificates::{CertificatesApi, DevelopmentCertificate}, developer_session::DeveloperSession, teams::TeamsApi},
     sideload::{builder::MaxCertsBehavior, sideloader::Sideloader, SideloaderBuilder},
-    util::callbacks::MaxCertsCallbackBox,
+    util::callbacks::{ExtensionsBehaviorCallbackBox, MaxCertsCallbackBox},
 };
 use serde::Serialize;
 use std::future::Future;
@@ -19,6 +18,7 @@ pub use isideload::auth::apple_account::{TwoFactorCallbackParams as TwoFactorPro
 pub use isideload::util::callbacks::TwoFactorCallback;
 pub use rootcause::Report;
 
+use crate::identity::{self, Client, Signing};
 use crate::storage::{self, SecretStorage};
 use isideload::util::storage::SideloadingStorage;
 use sha2::{Digest, Sha256};
@@ -27,19 +27,7 @@ use sha2::{Digest, Sha256};
 /// we may revoke ourselves (see `only_ours`).
 pub const MACHINE_NAME: &str = "Nuvio Z Installer";
 
-/// iloader 2.3.10's anisette servers, in its order (2026-10-18): the "Mac" ones first, which is what got sign-ins
-/// past Apple's -80045 that week; iloader notes ani.jkcoxson.com "works ~50% of the time, and doesn't work with SMS
-/// 2FA". Sign-in moves down the list when one isn't answering or Apple refuses it (see `after_failure`). mac-ani
-/// answered 502 for much of 2026-10-17/18; that only costs a step down the list.
-pub const ANISETTE_SERVERS: &[&str] = &[
-    "https://new.ani.sidestore.io",
-    "https://mac-ani.jkcoxson.com",
-    "https://ani3.stikstore.app",
-    "https://ani.jkcoxson.com",
-    "https://ani2.stikstore.app",
-];
-
-pub type Signer = Sideloader<MaxCertsCallbackBox>;
+pub type Signer = Sideloader<MaxCertsCallbackBox, ExtensionsBehaviorCallbackBox>;
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -56,6 +44,14 @@ pub enum SignInErrorKind {
     /// Apple -22410 "This action could not be completed. Try again.": usually a stale sign-in identity on this
     /// device; resetting the sign-in data and signing in again clears it.
     TryAgain,
+    /// Apple no longer accepts this device's saved sign-in identity: -29004 "possible environment mismatch", or a 503
+    /// from Apple's own sign-in address (see `identity::refused`).
+    /// A sign-in with a person there makes a new one by itself; this is what is left when that didn't help either.
+    IdentityRejected,
+    /// The app was signed with another Apple Account (team) than the one signed in now.
+    OtherAccount,
+    /// The certificate this copy was signed with is gone from the account: only signing it again helps.
+    NeedsRepair,
     /// An unattended refresh (Shortcuts, background) reached Apple's two-factor prompt, which only a person
     /// can answer: renew once by hand from inside the app.
     CodeNeeded,
@@ -112,6 +108,8 @@ pub fn classify(text: &str) -> SignInError {
         // -22410 seen from Apple on 2026-10-17 on a friend's first sign-in; -22411/-22421 are its neighbours
         // that other tools report with the same "try again" wording.
         Some(-22410) | Some(-22411) | Some(-22421) => SignInErrorKind::TryAgain,
+        Some(-29004) => SignInErrorKind::IdentityRejected,
+        _ if identity::refused(text) => SignInErrorKind::IdentityRejected,
         _ if lower.contains("cannot be completed at this time") => SignInErrorKind::Refused,
         _ if lower.contains("could not be completed") && lower.contains("try again") => SignInErrorKind::TryAgain,
         _ if ["502", "503", "504", "bad gateway", "service temporarily unavailable", "gateway timeout"].iter().any(|s| lower.contains(s)) => SignInErrorKind::ServerUnavailable,
@@ -121,6 +119,14 @@ pub fn classify(text: &str) -> SignInError {
         _ => SignInErrorKind::Other,
     };
     SignInError { kind, code, summary: innermost(text), detail: text.to_string() }
+}
+
+impl SignInError {
+    /// Our own finding rather than Apple's: the summary is written for the person.
+    pub fn new(kind: SignInErrorKind, summary: impl Into<String>) -> Self {
+        let summary = summary.into();
+        SignInError { kind, code: None, detail: summary.clone(), summary }
+    }
 }
 
 /// The anisette identity and the signing key, in the system keychain (see `storage`).
@@ -179,23 +185,11 @@ fn when_full(choose: Option<ChooseCertificates>) -> MaxCertsCallbackBox {
     })
 }
 
-/// Connects to the first anisette server in `servers` that answers. Nothing about the account has been
-/// sent at this point (only the server's client identity is fetched), so moving to the next server never
+/// Connects to `server`. Nothing about the account has been sent at this point, so moving to the next server never
 /// becomes a second sign-in attempt at Apple.
-async fn account_via(email: &str, servers: &[&str]) -> Result<AppleAccount, SignInError> {
-    let mut last = None;
-    for server in servers {
-        let provider = RemoteV3AnisetteProvider::default()
-            .map_err(|e| classify(&format!("{e}")))?
-            .set_serial_number("0".to_string())
-            .set_storage(storage())
-            .set_url(server);
-        match AppleAccount::builder(email).anisette_provider(provider).build().await {
-            Ok(account) => return Ok(account),
-            Err(e) => last = Some(classify(&format!("{server}: {e}"))),
-        }
-    }
-    Err(last.unwrap_or_else(|| classify("no anisette server configured")))
+async fn account_via(email: &str, server: &str, client: &Client) -> Result<AppleAccount, SignInError> {
+    let provider = identity::provider(storage(), server, client).map_err(|e| classify(&format!("{e}")))?;
+    AppleAccount::builder(email).anisette_provider(provider).build().await.map_err(|e| classify(&format!("{server}: {e}")))
 }
 
 /// What to do after a failed login through `server`.
@@ -207,10 +201,13 @@ enum AfterFailure {
     RetrySame,
     /// The sign-in server itself failed (5xx) before Apple saw anything: the next server.
     NextServer,
+    /// Apple refused the saved identity itself (-29004), again before the password is checked: make a new one. Only
+    /// with a person there, because Apple then asks for a code.
+    NewIdentity,
     GiveUp,
 }
 
-fn after_failure(e: &SignInError, server: &str, retried: bool) -> AfterFailure {
+fn after_failure(e: &SignInError, server: &str, retried: bool, unattended: bool) -> AfterFailure {
     let host = server.trim_start_matches("https://");
     match e.kind {
         SignInErrorKind::TryAgain if !retried => AfterFailure::RetrySame,
@@ -218,27 +215,15 @@ fn after_failure(e: &SignInError, server: &str, retried: bool) -> AfterFailure {
         // -80045 depends on the anisette server's client identity, and Apple refuses it before the password is
         // checked, so another server can't lock the account.
         SignInErrorKind::Refused => AfterFailure::NextServer,
+        SignInErrorKind::IdentityRejected if !unattended => AfterFailure::NewIdentity,
         _ => AfterFailure::GiveUp,
     }
 }
 
-/// Signs in and returns a signer for the account's (only, or first) team. Moves down `servers` when one is not
-/// answering, and retries a first-login -22421/-22410 once (see `AfterFailure`).
-pub async fn sign_in<C: TwoFactorCallback + Clone>(email: &str, password: &str, servers: &[&str], two_factor: C, choose: Option<ChooseCertificates>) -> Result<Signer, SignInError> {
-    sign_in_with(email, password, servers, two_factor, choose, false).await
-}
-
-/// The order to try `servers` in for this device. Apple trusts a device by its anisette identity, and isideload
-/// makes a new identity whenever a server doesn't recognise the saved one (-45061), which Apple then treats as a
-/// new device and asks for a code. So the server that made the saved identity goes first, like SideStore keeping
-/// one server. `unattended` (Shortcuts, opening the app, background) uses only that server: switching could only
-/// end in a code nobody is there to type, after throwing away the identity Apple already trusts.
-pub fn server_order<'a>(servers: &[&'a str], pinned: Option<&'a str>, has_identity: bool, unattended: bool) -> Vec<&'a str> {
-    match pinned.filter(|_| has_identity) {
-        Some(p) if unattended => vec![p],
-        Some(p) => std::iter::once(p).chain(servers.iter().copied().filter(|s| *s != p)).collect(),
-        None => servers.to_vec(),
-    }
+/// Signs in and returns a signer for the account's (only, or first) team. Moves down the server list when one is not
+/// answering, retries a first-login -22421/-22410 once, and replaces an identity Apple refuses (see `AfterFailure`).
+pub async fn sign_in<C: TwoFactorCallback + Clone>(email: &str, password: &str, two_factor: C, choose: Option<ChooseCertificates>) -> Result<Signer, SignInError> {
+    sign_in_with(email, password, two_factor, choose, false).await
 }
 
 /// What the last sign-in on this device used, for the reports: `{ server, newIdentity, ok }`.
@@ -247,22 +232,23 @@ pub fn last_sign_in() -> Option<String> {
 }
 
 fn identity_fingerprint() -> Option<String> {
-    SecretStorage::new().retrieve_data(storage::ANISETTE_STATE).ok().flatten().map(|d| hex::encode(Sha256::digest(&d)))
+    identity::saved(&SecretStorage::new()).map(|d| hex::encode(Sha256::digest(&d)))
 }
 
-/// `sign_in`, keeping this device's anisette identity on the server that made it (see `server_order`).
-pub async fn sign_in_with<C: TwoFactorCallback + Clone>(email: &str, password: &str, servers: &[&str], two_factor: C, choose: Option<ChooseCertificates>, unattended: bool) -> Result<Signer, SignInError> {
+/// `sign_in`, keeping this device's anisette identity on the server that made it (see `identity::server_order`).
+pub async fn sign_in_with<C: TwoFactorCallback + Clone>(email: &str, password: &str, two_factor: C, choose: Option<ChooseCertificates>, unattended: bool) -> Result<Signer, SignInError> {
+    let signing = Signing::current().await;
     let store = SecretStorage::new();
-    let pinned = store.retrieve(storage::ANISETTE_SERVER).ok().flatten().filter(|s| s.starts_with("https://"));
+    let pinned = store.retrieve(identity::SERVER).ok().flatten().filter(|s| s.starts_with("https://"));
     let before = identity_fingerprint();
-    let order = server_order(servers, pinned.as_deref(), before.is_some(), unattended);
+    let order = identity::server_order(&signing.servers, pinned.as_deref(), before.is_some(), unattended);
     let mut used = None;
-    let result = sign_in_on(email, password, &order, two_factor, choose, &mut used).await;
+    let result = sign_in_on(email, password, &order, &signing.client, two_factor, choose, unattended, &mut used).await;
     // Remembered either way: a sign-in that made a new identity and then stopped at Apple's code still made it here.
     if let Some(server) = used {
         let new_identity = identity_fingerprint() != before;
-        if new_identity || pinned.as_deref() != Some(server) {
-            let _ = store.store(storage::ANISETTE_SERVER, server);
+        if new_identity || pinned.as_deref() != Some(server.as_str()) {
+            let _ = store.store(identity::SERVER, &server);
         }
         let _ = store.store(storage::LAST_SIGN_IN, &serde_json::json!({
             "server": server, "newIdentity": new_identity, "ok": result.is_ok(), "unattended": unattended,
@@ -271,7 +257,8 @@ pub async fn sign_in_with<C: TwoFactorCallback + Clone>(email: &str, password: &
     result
 }
 
-async fn sign_in_on<'a, C: TwoFactorCallback + Clone>(email: &str, password: &str, servers: &[&'a str], two_factor: C, choose: Option<ChooseCertificates>, used: &mut Option<&'a str>) -> Result<Signer, SignInError> {
+#[allow(clippy::too_many_arguments)]
+async fn sign_in_on<C: TwoFactorCallback + Clone>(email: &str, password: &str, servers: &[String], client: &Client, two_factor: C, choose: Option<ChooseCertificates>, unattended: bool, used: &mut Option<String>) -> Result<Signer, SignInError> {
     let email = email.trim().to_lowercase();
     let mut last = None;
     let mut retried = false;
@@ -280,8 +267,9 @@ async fn sign_in_on<'a, C: TwoFactorCallback + Clone>(email: &str, password: &st
         let Some(server) = servers.get(index) else {
             return Err(last.unwrap_or_else(|| classify("no anisette server answered")));
         };
-        *used = Some(*server);
-        let mut account = match account_via(&email, &[server]).await {
+        *used = Some(server.clone());
+        let had_identity = identity::exists(&SecretStorage::new());
+        let mut account = match account_via(&email, server, client).await {
             Ok(account) => account,
             Err(e) => {
                 last = Some(e);
@@ -292,25 +280,63 @@ async fn sign_in_on<'a, C: TwoFactorCallback + Clone>(email: &str, password: &st
         match account.login(password, two_factor.clone()).await {
             Ok(()) => break account,
             Err(e) => {
-                let e = classify(&format!("{e}"));
-                match after_failure(&e, server, retried) {
+                let mut e = classify(&format!("{e}"));
+                match after_failure(&e, server, retried, unattended) {
                     AfterFailure::RetrySame => {
                         retried = true;
                         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                     }
                     AfterFailure::NextServer => index += 1,
-                    AfterFailure::GiveUp => return Err(e),
+                    AfterFailure::NewIdentity => {
+                        identity::reset(&SecretStorage::new()).map_err(|e| classify(&format!("{e}")))?;
+                        // Refused although it was made a moment ago: this server's identities don't work today.
+                        if !had_identity {
+                            index += 1;
+                        }
+                    }
+                    AfterFailure::GiveUp => {
+                        // Nobody is there to type the code a new identity needs: ask for one renewal by hand.
+                        if e.kind == SignInErrorKind::IdentityRejected {
+                            e.kind = SignInErrorKind::CodeNeeded;
+                        }
+                        return Err(e);
+                    }
                 }
                 last = Some(e);
             }
         }
     };
-    let session = DeveloperSession::from_account(&mut account).await.map_err(|e| classify(&format!("{e}")))?;
+    let mut session = DeveloperSession::from_account(&mut account).await.map_err(|e| classify(&format!("{e}")))?;
+    // Only when something will be signed: a plain renewal uses no certificate.
+    let machine = match &choose {
+        Some(_) => certificate_name(&mut session, &email).await,
+        None => None,
+    };
     Ok(SideloaderBuilder::new(session, email)
-        .machine_name(MACHINE_NAME.to_string())
+        .machine_name(machine.unwrap_or_else(|| MACHINE_NAME.to_string()))
         .storage(storage())
         .max_certs_behavior(MaxCertsBehavior::Prompt(when_full(choose)))
         .build())
+}
+
+/// Under which name Apple lists the certificate made with this device's key. isideload only finds a certificate again
+/// under the name it was made with, and a copy repaired from an Android phone was signed under that installer's own
+/// name: without this, its next update asks Apple for one more certificate, which a free account may not have left.
+async fn certificate_name(session: &mut DeveloperSession, email: &str) -> Option<String> {
+    let key = storage::private_key(email)?;
+    let team = session.list_teams().await.ok()?.into_iter().next()?;
+    let certs = session.list_ios_certs(&team).await.ok()?;
+    certs.iter()
+        .find(|c| c.cert_content.as_ref().is_some_and(|der| certificate_matches_key(der.as_ref(), &key)))
+        .and_then(|c| c.machine_name.clone())
+}
+
+/// Whether a certificate (DER) was made with this private key (PKCS#8 DER): it carries the key's public half.
+pub fn certificate_matches_key(certificate: &[u8], key: &[u8]) -> bool {
+    use rsa::{pkcs1::EncodeRsaPublicKey, pkcs8::DecodePrivateKey, RsaPrivateKey};
+    let Ok(public) = RsaPrivateKey::from_pkcs8_der(key).map(|k| k.to_public_key()) else { return false };
+    let Ok(public) = public.to_pkcs1_der() else { return false };
+    certificate.windows(public.as_bytes().len()).any(|w| w == public.as_bytes())
 }
 
 #[cfg(test)]
@@ -362,30 +388,28 @@ mod tests {
     #[test]
     fn retries_a_first_try_again_once_and_skips_a_broken_server() {
         let try_again = classify("Auth error -22421: This action could not be completed. Try again.");
-        assert_eq!(after_failure(&try_again, "https://ani.jkcoxson.com", false), AfterFailure::RetrySame);
-        assert_eq!(after_failure(&try_again, "https://ani.jkcoxson.com", true), AfterFailure::GiveUp);
+        assert_eq!(after_failure(&try_again, "https://ani.jkcoxson.com", false, false), AfterFailure::RetrySame);
+        assert_eq!(after_failure(&try_again, "https://ani.jkcoxson.com", true, false), AfterFailure::GiveUp);
         let refused = classify("-80045 This action cannot be completed at this time.");
         assert_eq!(refused.kind, SignInErrorKind::Refused);
-        assert_eq!(after_failure(&refused, "https://new.ani.sidestore.io", false), AfterFailure::NextServer);
+        assert_eq!(after_failure(&refused, "https://new.ani.sidestore.io", false, false), AfterFailure::NextServer);
         let busy = classify(" ● HTTP status server error (502 Bad Gateway) for url (https://mac-ani.jkcoxson.com/v3/client_info)");
-        assert_eq!(after_failure(&busy, "https://mac-ani.jkcoxson.com", false), AfterFailure::NextServer);
+        assert_eq!(after_failure(&busy, "https://mac-ani.jkcoxson.com", false, false), AfterFailure::NextServer);
         // Apple's own 503 (not the sign-in server's) is not retried elsewhere: Apple has seen the attempt.
-        assert_eq!(after_failure(&busy, "https://ani2.stikstore.app", false), AfterFailure::GiveUp);
+        assert_eq!(after_failure(&busy, "https://ani2.stikstore.app", false, false), AfterFailure::GiveUp);
         let wrong = classify("Auth error -20101: Your Apple Account or password was incorrect.");
-        assert_eq!(after_failure(&wrong, "https://ani.jkcoxson.com", false), AfterFailure::GiveUp);
+        assert_eq!(after_failure(&wrong, "https://ani.jkcoxson.com", false, false), AfterFailure::GiveUp);
     }
 
     #[test]
-    fn the_server_that_made_the_identity_goes_first_and_alone_when_unattended() {
-        let list = ["https://a", "https://b", "https://c"];
-        // No identity yet: the list as it is.
-        assert_eq!(server_order(&list, Some("https://b"), false, false), list.to_vec());
-        assert_eq!(server_order(&list, None, true, true), list.to_vec());
-        // An identity made on b: b first, the rest after, by hand; only b without a person.
-        assert_eq!(server_order(&list, Some("https://b"), true, false), vec!["https://b", "https://a", "https://c"]);
-        assert_eq!(server_order(&list, Some("https://b"), true, true), vec!["https://b"]);
-        // A server dropped from the list since still made the identity, so it is still tried first.
-        assert_eq!(server_order(&list, Some("https://old"), true, false), vec!["https://old", "https://a", "https://b", "https://c"]);
+    fn a_refused_identity_is_replaced_only_with_a_person_there() {
+        let mismatch = classify("Auth error -29004: This action could not be completed due to possible environment mismatch.");
+        assert_eq!((mismatch.kind, mismatch.code), (SignInErrorKind::IdentityRejected, Some(-29004)));
+        assert_eq!(after_failure(&mismatch, "https://ani.iloader.app", false, false), AfterFailure::NewIdentity);
+        assert_eq!(after_failure(&mismatch, "https://ani.iloader.app", false, true), AfterFailure::GiveUp);
+        // Apple's own 503 is the same refusal; the anisette server's 503 is not.
+        assert_eq!(classify("HTTP status server error (503 Service Temporarily Unavailable) for url (https://gsa.apple.com/grandslam/GsService2)").kind, SignInErrorKind::IdentityRejected);
+        assert_eq!(classify("HTTP status server error (503 Service Temporarily Unavailable) for url (https://mac-ani.jkcoxson.com/v3/get_headers)").kind, SignInErrorKind::ServerUnavailable);
     }
 
     #[test]

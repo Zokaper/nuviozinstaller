@@ -9,10 +9,10 @@ use idevice::afc::opcode::AfcFopenMode;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-use crate::account::Signer;
+use crate::account::{classify, SignInError, SignInErrorKind, Signer};
 use crate::device::{self, bounded, err, AppKind};
 use crate::sidestore::{failed, sign_and_install, InstallError, Stage};
-use crate::{pairing, paths, selfsign, storage};
+use crate::{identity, pairing, paths, selfsign, storage};
 
 /// Where the installer reads which Nuvio Z builds to install. Hosted, so a build changes without a new installer.
 pub const CONFIG_URL: &str = "https://raw.githubusercontent.com/Zokaper/nuvio-z/main/distribution/ios-installer/nuvio.json";
@@ -130,9 +130,24 @@ async fn installed_bundle(phone: &device::Connected, debug: bool) -> Result<Stri
     }).await
 }
 
+async fn same_account(signer: &mut Signer, build: Build) -> Result<(), SignInError> {
+    let phone = device::connect("nuvioz-repair-check").await.map_err(|e| classify(&e.to_string()))?;
+    // Not there at all: the sign-in screen already says so and offers the install instead.
+    let Ok(installed) = installed_bundle(&phone, build == Build::Debug).await else { return Ok(()) };
+    let team = signer.get_team().await.map_err(|e| classify(&format!("{e}")))?;
+    if identity::signed_by_another(&installed, &team.team_id) {
+        return Err(SignInError::new(SignInErrorKind::OtherAccount, "This Nuvio Z was installed with a different Apple Account."));
+    }
+    Ok(())
+}
+
 /// Signs and installs Nuvio Z with the signed-in account, then hands it its pairing file and signing key.
-pub async fn install(signer: &mut Signer, build: Build, progress: impl Fn(Stage, f32) + Send + Sync) -> Result<Installed, InstallError> {
+/// `repair`: only over the copy already there, never a second one signed by another account next to it.
+pub async fn install(signer: &mut Signer, build: Build, repair: bool, progress: impl Fn(Stage, f32) + Send + Sync) -> Result<Installed, InstallError> {
     progress(Stage::Download, 0.0);
+    if repair {
+        same_account(signer, build).await.map_err(|error| InstallError { stage: Stage::Sign, error })?;
+    }
     let found = locate(build, &progress).await.map_err(|e| failed(Stage::Download, e))?;
     sign_and_install(signer, found.path.clone(), &progress).await?;
 

@@ -4,6 +4,6 @@ async fn main() {
     nuvioz_installer_core::init();
     let device = nuvioz_installer_core::device::probe().await;
     println!("{}", serde_json::to_string_pretty(&device).unwrap());
-    let server = nuvioz_installer_core::anisette::check(nuvioz_installer_core::anisette::DEFAULT_SERVER).await;
+    let server = nuvioz_installer_core::anisette::check(nuvioz_installer_core::identity::ANISETTE_SERVERS[0]).await;
     println!("{}", serde_json::to_string_pretty(&server).unwrap());
 }

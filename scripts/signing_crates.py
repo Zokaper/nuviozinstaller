@@ -5,10 +5,9 @@
   apply  BUMPS_JSON                                          rewrites the "=x.y.z" pins in Cargo.toml
   diff   BUMPS_JSON OUT_DIR                                  downloads both versions of each crate and writes
                                                              OUT_DIR/<crate>-<from>-to-<to>.diff
-  servers [--cooldown-days 1]                                iloader's anisette server list (its latest release's
-                                                             src/pages/Settings.tsx) against ours, as JSON
-  apply-servers SERVERS_JSON                                 writes iloader's list into core/src/account.rs and its
-                                                             first server into core/src/anisette.rs
+  servers [--cooldown-days 1]                                iloader's anisette server list and client info (its
+                                                             latest release) against ours, as JSON
+  apply-servers SERVERS_JSON                                 writes both into core/src/identity.rs and signing.json
   bump-version                                               next installer version in Cargo.toml and
                                                              app/tauri.conf.json (alpha.N -> alpha.N+1, else
                                                              patch + 1); prints it
@@ -34,8 +33,9 @@ CRATES = ["isideload", "idevice"]
 # iloader is the same author's sideloader on the same crates. When Apple changes what it accepts, the fix often
 # ships there as a different anisette server list before (or instead of) a crate release, as on 2026-10-18.
 ILOADER = "nab138/iloader"
-ACCOUNT_RS = pathlib.Path("core/src/account.rs")
-ANISETTE_RS = pathlib.Path("core/src/anisette.rs")
+IDENTITY_RS = pathlib.Path("core/src/identity.rs")
+# The hosted copy of the same two things: installers and iPhones read it from main, so a change reaches them at once.
+SIGNING_JSON = pathlib.Path("signing.json")
 CARGO_TOML = pathlib.Path("Cargo.toml")
 USER_AGENT = "nuvio-z-ios-installer-auto-release (github.com/Zokaper/nuvio-z)"
 
@@ -96,6 +96,12 @@ def apply(bumps: list) -> None:
         text, count = re.subn(pattern, rf'\g<1>{bump["to"]}\g<2>', text, flags=re.M)
         if count != 1:
             sys.exit(f"{bump['crate']}: pin not found")
+        if bump["crate"] == "isideload":
+            # Our storage implements an isideload trait whose errors are rootcause's: the two only build on one version.
+            needs = json.loads(fetch(f"https://crates.io/api/v1/crates/isideload/{bump['to']}/dependencies"))["dependencies"]
+            wanted = next((d["req"].lstrip("^=") for d in needs if d["crate_id"] == "rootcause" and d["kind"] == "normal"), None)
+            if wanted:
+                text = re.sub(r'^(rootcause\s*=\s*")[^"]+(")', rf'\g<1>{".".join(wanted.split(".")[:2])}\g<2>', text, flags=re.M)
     CARGO_TOML.write_text(text, encoding="utf-8", newline="")
 
 
@@ -119,10 +125,24 @@ def diff(bumps: list, out: pathlib.Path) -> None:
 
 
 def our_servers() -> list:
-    block = re.search(r"pub const ANISETTE_SERVERS: &\[&str\] = &\[(.*?)\];", read(ACCOUNT_RS), re.S)
+    block = re.search(r"pub const ANISETTE_SERVERS: &\[&str\] = &\[(.*?)\];", read(IDENTITY_RS), re.S)
     if not block:
-        sys.exit("no ANISETTE_SERVERS in core/src/account.rs")
+        sys.exit(f"no ANISETTE_SERVERS in {IDENTITY_RS}")
     return re.findall(r'"https://([^"]+)"', block.group(1))
+
+
+def our_client() -> dict:
+    text = read(IDENTITY_RS)
+    return {"clientInfo": re.search(r'const CLIENT_INFO: &str = "([^"]+)";', text).group(1),
+            "userAgent": re.search(r'const USER_AGENT: &str = "([^"]+)";', text).group(1)}
+
+
+def iloader_client(tag: str):
+    """What iloader says a new identity is, or None when it no longer overrides it (then ours stays)."""
+    source = fetch(f"https://raw.githubusercontent.com/{ILOADER}/{tag}/src-tauri/src/account.rs").decode("utf-8")
+    info = re.search(r'^\s*client_info:\s*"(<[^"]+>)"', source, re.M)
+    agent = re.search(r'^\s*user_agent:\s*"([^"]+)"', source, re.M)
+    return {"clientInfo": info.group(1), "userAgent": agent.group(1)} if info and agent else None
 
 
 def iloader_servers(cooldown_days: int) -> dict:
@@ -136,31 +156,35 @@ def iloader_servers(cooldown_days: int) -> dict:
               if not line.strip().startswith("//") and (m := re.search(r'\["([^"]+)"', line))]
     ours = our_servers()
     age = (dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(published.replace("Z", "+00:00"))).days
-    changed = bool(theirs) and theirs != ours
+    our, their = our_client(), iloader_client(tag)
+    client = their or our
+    changed = bool(theirs) and (theirs != ours or client != our)
     if changed and age < cooldown_days:
         print(f"{ILOADER} {tag}: published {published[:10]}, waiting out the cooldown", file=sys.stderr)
         changed = False
     return {"changed": changed, "tag": tag, "published": published, "ours": ours, "iloader": theirs,
+            "our_client": our, "client": client,
             "release_notes": release.get("body", "")[:4000]}
 
 
 def apply_servers(servers: dict) -> None:
-    hosts = servers["iloader"]
-    text = read(ACCOUNT_RS)
+    hosts, client = servers["iloader"], servers["client"]
+    text = read(IDENTITY_RS)
     newline = "\r\n" if "\r\n" in text else "\n"
     entries = "".join(f'    "https://{host}",{newline}' for host in hosts)
-    text, count = re.subn(r"(pub const ANISETTE_SERVERS: &\[&str\] = &\[).*?(\];)",
-                          lambda m: m.group(1) + newline + entries + m.group(2), text, count=1, flags=re.S)
-    if count != 1:
-        sys.exit("ANISETTE_SERVERS not found")
-    with open(ACCOUNT_RS, "w", encoding="utf-8", newline="") as handle:
+    for pattern, replacement in [
+        (r"(pub const ANISETTE_SERVERS: &\[&str\] = &\[).*?(\];)", newline + entries),
+        (r'(const CLIENT_INFO: &str = ")[^"]+(";)', client["clientInfo"]),
+        (r'(const USER_AGENT: &str = ")[^"]+(";)', client["userAgent"]),
+    ]:
+        text, count = re.subn(pattern, lambda m: m.group(1) + replacement + m.group(2), text, count=1, flags=re.S)
+        if count != 1:
+            sys.exit(f"{pattern} not found in {IDENTITY_RS}")
+    with open(IDENTITY_RS, "w", encoding="utf-8", newline="") as handle:
         handle.write(text)
-    anisette = read(ANISETTE_RS)
-    anisette, count = re.subn(r'(pub const DEFAULT_SERVER: &str = ")[^"]+(";)', rf"\g<1>https://{hosts[0]}\g<2>", anisette, count=1)
-    if count != 1:
-        sys.exit("DEFAULT_SERVER not found")
-    with open(ANISETTE_RS, "w", encoding="utf-8", newline="") as handle:
-        handle.write(anisette)
+    hosted = {"schema": 1, "servers": [f"https://{host}" for host in hosts], "client": client}
+    with open(SIGNING_JSON, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps(hosted, indent=2) + "\n")
 
 
 def bump_version() -> str:

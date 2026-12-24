@@ -7,6 +7,7 @@ pub mod anisette;
 pub mod credentials;
 pub mod device;
 pub mod drivers;
+pub mod identity;
 pub mod nuvio;
 pub mod ondevice;
 pub mod pairing;

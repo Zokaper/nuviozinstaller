@@ -60,6 +60,8 @@ const SIGN_IN_ERRORS = {
   serverUnavailable: "Apple’s sign-in service is busy. Try again in a minute.",
   certificateLimit: "This Apple Account is out of signing certificates. Try again and pick one to revoke when the installer asks.",
   tryAgain: `Apple couldn’t finish the sign-in. Check the email is spelled right, wait a minute, then ${ctx.isAndroid ? "tap" : "click"} Sign in again.`,
+  identityRejected: "Apple isn’t accepting sign-ins from sideloading tools right now. It isn’t your password. Try again in an hour.",
+  otherAccount: "This Nuvio Z was installed with a different Apple Account. Go back and sign in with that one. To switch accounts instead, use Install and delete the old copy afterwards.",
   network: `${ctx.isAndroid ? "This phone" : "This computer"} can’t reach Apple. Check the internet connection.`,
   cancelled: "Sign-in was cancelled.",
 };
@@ -330,8 +332,8 @@ async function act(action, step, index) {
       Object.assign(ctx, { signingIn: true, typedEmail: email, pendingPassword: password, remember });
       busy("Signing in to Apple…");
       try {
-        // `build` is for Android, where signing in starts the install that downloads it; desktop ignores it.
-        ctx.email = await invoke("sign_in", { email, password, remember, build: ctx.debugBuild ? "debug" : "stable" });
+        // `build` and `repair` are for Android, where signing in starts the install; desktop ignores them.
+        ctx.email = await invoke("sign_in", { email, password, remember, build: ctx.debugBuild ? "debug" : "stable", repair: ctx.mode === "repair" });
         Object.assign(ctx, { signingIn: false, pendingPassword: null });
         if (remember) ctx.savedEmail = ctx.email;
         return startInstall();
@@ -415,7 +417,7 @@ async function startInstall() {
   goTo("installing");
   try {
     if (ctx.target === "sidestore") await invoke("install_sidestore", { channel: ctx.channel });
-    else ctx.installed = await invoke("install_nuvio", { build: ctx.debugBuild ? "debug" : "stable" });
+    else ctx.installed = await invoke("install_nuvio", { build: ctx.debugBuild ? "debug" : "stable", repair: ctx.mode === "repair" });
     // Repair checked Developer Mode before signing in, and trust and LocalDevVPN were set up the first time.
     goTo(ctx.mode === "repair" && ctx.target !== "sidestore" ? "repaired" : "devmode");
   } catch (e) {

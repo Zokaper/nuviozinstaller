@@ -1,4 +1,4 @@
-//! Where isideload keeps its secrets: the anisette identity (`anisette_state`, what Apple knows this device by)
+//! Where isideload keeps its secrets: the anisette identity (see `identity`, what Apple knows this device by)
 //! and the signing certificate's private key (`<sha256(email)>/key`).
 //!
 //! On a computer they live in the system keychain (Windows Credential Manager, macOS Keychain), one entry per
@@ -15,16 +15,10 @@ use isideload::util::storage::SideloadingStorage;
 use rootcause::prelude::*;
 use sha2::{Digest, Sha256};
 
-use crate::paths;
+use crate::{identity, paths};
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 const SERVICE: &str = "Nuvio Z iOS Installer signing";
-
-/// The key isideload stores the anisette identity under.
-pub const ANISETTE_STATE: &str = "anisette_state";
-
-/// The anisette server that made the saved identity (see `account::server_order`).
-pub const ANISETTE_SERVER: &str = "anisette_server";
 
 /// The last sign-in's server and whether it made a new identity, as JSON, for the reports.
 pub const LAST_SIGN_IN: &str = "anisette_last_sign_in";
@@ -68,8 +62,8 @@ impl SecretStorage {
         Ok(())
     }
 
-    fn remove_file(&self, key: &str) {
-        let _ = std::fs::remove_file(self.file(key));
+    fn remove_file(&self, key: &str) -> bool {
+        std::fs::remove_file(self.file(key)).is_ok()
     }
 }
 
@@ -118,13 +112,13 @@ impl SideloadingStorage for SecretStorage {
         Ok(self.retrieve_data(key)?.map(|d| String::from_utf8_lossy(&d).into_owned()))
     }
 
-    fn delete(&self, key: &str) -> Result<(), Report> {
-        match entry(key)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => {}
+    fn delete(&self, key: &str) -> Result<bool, Report> {
+        let in_keychain = match entry(key)?.delete_credential() {
+            Ok(()) => true,
+            Err(keyring::Error::NoEntry) => false,
             Err(e) => return Err(report!("keychain: {e}").into()),
-        }
-        self.remove_file(key);
-        Ok(())
+        };
+        Ok(self.remove_file(key) || in_keychain)
     }
 }
 
@@ -146,9 +140,8 @@ impl SideloadingStorage for SecretStorage {
         Ok(self.read_file(key)?.map(|d| String::from_utf8_lossy(&d).into_owned()))
     }
 
-    fn delete(&self, key: &str) -> Result<(), Report> {
-        self.remove_file(key);
-        Ok(())
+    fn delete(&self, key: &str) -> Result<bool, Report> {
+        Ok(self.remove_file(key))
     }
 }
 
@@ -156,9 +149,7 @@ impl SideloadingStorage for SecretStorage {
 /// for -22410 and most "try again" refusals). The signing key stays: dropping it would make the next install ask
 /// Apple for another certificate and revoke the one the installed apps are signed with.
 pub fn reset_sign_in() -> Result<(), String> {
-    let store = SecretStorage::new();
-    let _ = store.delete(ANISETTE_SERVER);
-    store.delete(ANISETTE_STATE).map_err(|e| format!("{e}"))
+    identity::reset(&SecretStorage::new()).map_err(|e| format!("{e}"))
 }
 
 /// The account's signing private key (PKCS#8 DER), if this device has made one.
@@ -174,7 +165,7 @@ pub fn any_private_key_file() -> bool {
 
 /// Whether this device has an anisette identity yet (for diagnostics; never its contents).
 pub fn has_anisette_state() -> bool {
-    SecretStorage::new().retrieve_data(ANISETTE_STATE).ok().flatten().is_some_and(|d| !d.is_empty())
+    identity::exists(&SecretStorage::new())
 }
 
 /// Stores a private key handed over by the computer that installed the app, under the hash it was made for.

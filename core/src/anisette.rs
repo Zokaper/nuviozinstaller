@@ -1,13 +1,7 @@
-//! The anisette server isideload signs in through.
-//!
-//! Apple changed what it accepts three times in the week of 2026-10-12, and each fix upstream was a
-//! different server or client identity. The server therefore comes from the hosted config (Stage 2),
-//! with this as the fallback.
+//! A harmless reachability check of the sign-in ("anisette") servers, for diagnostics. Which servers and why:
+//! `identity`.
 use isideload::anisette::{remote_v3::RemoteV3AnisetteProvider, AnisetteProvider};
 use serde::Serialize;
-
-/// iloader 2.3.10's default (2026-10-18).
-pub const DEFAULT_SERVER: &str = "https://new.ani.sidestore.io";
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,9 +14,11 @@ pub struct AnisetteCheck {
 /// Asks the server for its client identity. Harmless: no Apple ID, nothing provisioned or stored.
 pub async fn check(server: &str) -> AnisetteCheck {
     let result = async {
-        let provider = RemoteV3AnisetteProvider::default()
+        let provider = RemoteV3AnisetteProvider::default_provider()
             .map_err(|e| e.to_string())?
-            .set_url(server);
+            .set_url(server)
+            // Ask the server itself, not isideload's built-in answer.
+            .set_client_info_override(None);
         provider.get_client_info().await.map_err(|e| e.to_string())
     }
     .await;

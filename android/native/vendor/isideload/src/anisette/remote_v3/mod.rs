@@ -26,8 +26,8 @@ use crate::auth::grandslam::GrandSlam;
 use crate::util::plist::PlistDataExtract;
 use crate::util::storage::{SideloadingStorage, new_storage};
 
-pub const DEFAULT_ANISETTE_V3_URL: &str = "https://ani.jkcoxson.com";
-pub const ANISETTE_STATE_KEY: &str = "anisette_state";
+pub const DEFAULT_ANISETTE_V3_URL: &str = "https://ani.iloader.app";
+pub const ANISETTE_STATE_KEY: &str = "ani_state"; // TODO: Incorporate hash of client info
 
 pub struct RemoteV3AnisetteProvider {
     pub state: Option<AnisetteState>,
@@ -36,6 +36,7 @@ pub struct RemoteV3AnisetteProvider {
     serial_number: String,
     client: reqwest_middleware::ClientWithMiddleware,
     websocket_proxy: Option<String>,
+    client_info_override: Option<AnisetteClientInfo>,
 }
 
 impl RemoteV3AnisetteProvider {
@@ -57,6 +58,12 @@ impl RemoteV3AnisetteProvider {
             serial_number,
             client: Self::build_reqwest_client(None)?,
             websocket_proxy: None,
+            client_info_override: Some(AnisetteClientInfo {
+                    client_info:
+                        "<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+                            .to_string(),
+                    user_agent: "akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0".to_string(),
+                }),
         })
     }
 
@@ -84,7 +91,7 @@ impl RemoteV3AnisetteProvider {
         }
     }
 
-    pub fn default() -> Result<Self, Report> {
+    pub fn default_provider() -> Result<Self, Report> {
         Self::new(
             DEFAULT_ANISETTE_V3_URL,
             Box::new(new_storage()),
@@ -102,8 +109,20 @@ impl RemoteV3AnisetteProvider {
         self
     }
 
+    /// Set the serial number of the fake Mac. This doesn't affect much but it does show up in the user's apple id settings.
     pub fn set_serial_number(mut self, serial_number: String) -> RemoteV3AnisetteProvider {
         self.serial_number = serial_number;
+        self
+    }
+
+    /// Provide a custom client info string to use for anisette requests.
+    /// If you supply None, the client info from the anisette server will be used instead.
+    /// The client info is hardcoded by default because the current anisette server's client info is outdated.
+    pub fn set_client_info_override(
+        mut self,
+        client_info_override: Option<AnisetteClientInfo>,
+    ) -> RemoteV3AnisetteProvider {
+        self.client_info_override = client_info_override;
         self
     }
 }
@@ -119,8 +138,10 @@ impl AnisetteProvider for RemoteV3AnisetteProvider {
         self.fetch_headers(Some(sim)).await
     }
 
-    // Can be hardcoded, but apple is changing things so much nowadays it makes more sense to just get it from the server
     async fn get_client_info(&self) -> Result<AnisetteClientInfo, Report> {
+        if let Some(client_info_override) = self.client_info_override.as_ref() {
+            return Ok(client_info_override.clone());
+        }
         let info = self
             .client
             .get(format!("{}/v3/client_info", self.url))
@@ -132,13 +153,6 @@ impl AnisetteProvider for RemoteV3AnisetteProvider {
             .json::<AnisetteClientInfo>()
             .await
             .context("Failed to parse /v3/client_info response")?;
-
-        // let info = AnisetteClientInfo {
-        //     client_info:
-        //         "<Pixel 7> <Android;14;UQ1A.240205.002> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
-        //             .to_string(),
-        //     user_agent: "akd/1.0 CFNetwork/808.1.4".to_string(),
-        // };
         Ok(info)
     }
 
@@ -146,6 +160,10 @@ impl AnisetteProvider for RemoteV3AnisetteProvider {
         self.get_client_info().await?;
         self.get_state(gs, force_reset).await?;
         Ok(())
+    }
+
+    fn reset_anisette_state(&self) -> Result<bool, Report> {
+        self.storage.delete(ANISETTE_STATE_KEY)
     }
 }
 
@@ -295,7 +313,7 @@ impl RemoteV3AnisetteProvider {
         // .context("Failed to connect to provisioning socket")?
         // .context("Failed to connect to provisioning socket")?;
 
-        let mut ws = AppWebSocket::connect(&websocket_url, proxy_url.as_deref())
+        let mut ws = AppWebSocket::connect(&websocket_url, proxy_url)
             .await
             .context("Failed to connect to provisioning socket")?;
 
@@ -319,8 +337,7 @@ impl RemoteV3AnisetteProvider {
                         serde_json::json!({
                             "identifier": BASE64_STANDARD.encode(state.keychain_identifier),
                         })
-                        .to_string()
-                        .into(),
+                        .to_string(),
                     )
                     .await
                     .context("Failed to send identifier")?;
@@ -349,8 +366,7 @@ impl RemoteV3AnisetteProvider {
                         serde_json::json!({
                             "spim": spim,
                         })
-                        .to_string()
-                        .into(),
+                        .to_string(),
                     )
                     .await
                     .context("Failed to send start provisioning data")?;
@@ -382,8 +398,7 @@ impl RemoteV3AnisetteProvider {
                                 .get_str("tk")
                                 .context("End provisioning response missing tk")?,
                         })
-                        .to_string()
-                        .into(),
+                        .to_string(),
                     )
                     .await
                     .context("Failed to send start provisioning data")?;

@@ -13,14 +13,17 @@ final class InstallRequest {
     final boolean debugBuild;
     /** "Add it again": no account, only Nuvio Z's connection file (native mode 9). */
     final boolean handoffOnly;
-    InstallRequest(Context context, String email, char[] password) { this(context, email, password, true); }
-    InstallRequest(Context context, String email, char[] password, boolean debugBuild) {
-        this(context, email, password, debugBuild, false);
+    /** Repair: only over the copy already there, signed by the same account. Read by native code. */
+    final boolean repair;
+    InstallRequest(Context context, String email, char[] password) { this(context, email, password, true, false); }
+    InstallRequest(Context context, String email, char[] password, boolean debugBuild, boolean repair) {
+        this(context, email, password, debugBuild, repair, false);
     }
     static InstallRequest forHandoff(Context context, boolean debugBuild) {
-        return new InstallRequest(context, "", new char[0], debugBuild, true);
+        return new InstallRequest(context, "", new char[0], debugBuild, false, true);
     }
-    private InstallRequest(Context context, String email, char[] password, boolean debugBuild, boolean handoffOnly) {
+    private InstallRequest(Context context, String email, char[] password, boolean debugBuild, boolean repair, boolean handoffOnly) {
+        this.repair = repair;
         this.debugBuild = debugBuild;
         this.handoffOnly = handoffOnly;
         this.email = email.trim().toLowerCase(java.util.Locale.ROOT);

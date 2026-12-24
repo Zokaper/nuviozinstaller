@@ -3,7 +3,7 @@ resolver = "2"
 members = ["core", "app", "ffi"]
 
 [workspace.package]
-version = "3.1.0-alpha.1"
+version = "3.1.0-alpha.2"
 edition = "2021"
 license = "GPL-3.0-only"
 
@@ -11,16 +11,16 @@ license = "GPL-3.0-only"
 # Exact pins on purpose: this code talks to Apple and to the phone, so it must not drift with
 # upstream releases. Bumps are deliberate (and, later, proposed by the update job).
 idevice = { version = "=0.1.68", default-features = false, features = ["usbmuxd", "amfi", "core_device_proxy", "afc", "house_arrest", "installation_proxy", "misagent", "tcp", "remote_pairing", "xpc", "rsd", "tunnel_tcp_stack", "rustls", "ring"] }
-isideload = { version = "=0.4.6", default-features = false, features = ["install", "tokio-mt", "fs-storage"] }
+isideload = { version = "=0.6.4", default-features = false, features = ["install", "tokio-mt", "fs-storage"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 plist = "1"
-rootcause = "0.12"
+rootcause = "0.13"
 # Same version and back-ends as iloader 2.3.9.
 keyring = { version = "3.6.3", features = ["apple-native", "windows-native"] }
-# Same features as isideload 0.4.6 so the two share one build.
+# Same features as isideload 0.6.4 so the two share one build.
 reqwest = { version = "0.13", default-features = false, features = ["json", "gzip", "rustls-no-provider", "http2", "charset", "system-proxy"] }
 
 [profile.release]

@@ -100,6 +100,9 @@ jobs:
         id: gather
         run: |
           set -uo pipefail
+          # A new version that doesn't compile is a finding, not a broken job: it goes to the review and, failing that,
+          # to an issue. GitHub's default `bash -e` ended the job here instead, silently, every day from 2026-12-13.
+          set +e
           ev="${GITHUB_WORKSPACE}/.auto-review"
           mkdir -p "${ev}"
           echo "${BUMPS}" > "${ev}/bumps.json"
@@ -152,7 +155,7 @@ jobs:
             reason="Sonnet didn't write a verdict (rate limit, or the run failed: ${{ steps.claude.outcome }})."
           else
             outside=$(git status --porcelain --untracked-files=all | sed -E 's/^.. //' \
-              | grep -v -E '^(\.auto-review/|(core|ffi)/|app/src/|Cargo\.(toml|lock)$)' || true)
+              | grep -v -E '^(\.auto-review/|(core|ffi)/|app/src/|signing\.json$|Cargo\.(toml|lock)$)' || true)
             if [ -n "${outside}" ]; then
               reason="Edits outside the allowed folders: ${outside}"
             elif ! (cargo test -p nuvioz-installer-core && cargo check -p nuvioz-signer); then
@@ -198,7 +201,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           branch="auto/signing-crates-${GITHUB_RUN_ID}"
           git checkout -b "${branch}"
-          git add core ffi app Cargo.toml Cargo.lock
+          git add core ffi app signing.json Cargo.toml Cargo.lock
           summary=$(jq -r .summary .auto-review/verdict.json)
           bumps="${{ steps.gather.outputs.what }}"
           git commit -q -m "Installer ${version}: ${bumps}" -m "${summary}" -m "Reviewed by Sonnet in run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}."

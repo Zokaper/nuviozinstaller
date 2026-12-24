@@ -504,7 +504,7 @@ pub extern "system" fn Java_com_nuvio_usbprobe_NativeUsbProbe_networkCheck(
                 let client = reqwest::Client::builder().timeout(Duration::from_secs(15)).build().map_err(|_| "https_init")?;
                 client.get("https://raw.githubusercontent.com/Zokaper/nuvio-z/main/distribution/ios-installer/nuvio.json")
                     .send().await.map_err(|_| "https_request")?.error_for_status().map_err(|_| "https_status")?;
-                let provider = isideload::anisette::remote_v3::RemoteV3AnisetteProvider::default().map_err(|_| "anisette_init")?
+                let provider = isideload::anisette::remote_v3::RemoteV3AnisetteProvider::default_provider().map_err(|_| "anisette_init")?
                     .set_url("https://new.ani.sidestore.io");
                 let info = provider.get_client_info().await.map_err(|_| "anisette_request")?;
                 // Exercise the exact Apple client builder and public URL lookup used by login,

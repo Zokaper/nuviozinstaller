@@ -1,8 +1,35 @@
-Last updated: 2026-10-24
+Last updated: 2026-12-24
 
 | Branch | Version | Current work |
 | --- | --- | --- |
 | `main` | `3.1.0-alpha.1` | Published for Windows, universal Mac and signed Android; real self-update tests deferred |
+| `claude/signing-fix` | `3.1.0-alpha.2` | Renewal and sign-in fixes, isideload 0.6.4. Not released; nothing in it has run on an iPhone yet |
+
+## Renewal and sign-in repair (2026-12-24, `claude/signing-fix`)
+
+Report: a friend's iPhone could not renew. The app said, after a sign-in Apple accepted, "… is not registered to this
+Apple Account (installed with another account?)"; a Repair from the Android installer reset the 7 days but renewing
+still failed. Which of the first two causes it was is **not** known; both are fixed and now say different things.
+
+1. **App IDs expire after 7 days on a free account.** `selfsign::refresh` only looked them up. It now registers a
+   missing one again with its App Group, as SideStore does on every refresh.
+2. **Repair with another Apple Account** silently made a second Nuvio Z. Repair now stops (`otherAccount`), and a renewal
+   finds the team that signed the copy instead of taking the account's first one.
+3. **Identities made on `mac-ani.jkcoxson.com` / `ani.jkcoxson.com` are dead.** Probed 2026-12-24 with a made-up account:
+   with the client info those servers report, Apple answers 503 before looking at the account; with the current one it
+   goes on to the account. Upstream users see the same as -29004. A refused identity is replaced when a person is there,
+   and an unattended renewal asks for one by hand.
+4. **Identities already trusted are kept.** isideload 0.6 changed both the storage key and the client info; adopted
+   blindly, every iPhone would have needed a new code. `core/src/identity.rs` keeps an identity with the client info it
+   was made with. Android includes the same file by path.
+5. **`signing.json` on main is live**: the server list and client info for new identities, read by every installer and
+   iPhone from this version on, without an update. Validated in `identity.rs`; built-in values when it can't be had.
+6. **An update can be signed without Apple** (`selfsign::sign_with_installed`): with the key, certificate and profiles the
+   iPhone already holds, when the sign-in fails. It adds no days. Tested on a real IPA (`core/tests/offline_signing.rs`).
+7. **Auto-release had been failing silently since 2026-12-13**: isideload 0.6 needs rootcause 0.13 and did not compile, and
+   `bash -e` ended the job before the review or the issue. Both fixed; it now follows iloader's client info too.
+
+Not proven: every one of these on an iPhone. Android's own Repair with 0.6.4 needs a phone and an iPhone.
 
 ## Release and repository split
 

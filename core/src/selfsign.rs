@@ -6,37 +6,43 @@
 //! `ondevice`). Seconds of work, so it fits in a background App Intent run by a Shortcuts automation.
 //!
 //! An update (`install_update`) is the other job: a newer unsigned IPA, signed with the same certificate the
-//! computer made (its private key is handed over through `SIGNING_KEY_FILE`), installed over this app last.
+//! computer made (its private key is handed over through `SIGNING_KEY_FILE`), installed over this app last. When Apple
+//! refuses the sign-in, the update is signed with what this iPhone already holds instead (`sign_with_installed`), so a
+//! copy whose signing broke can still take the version that fixes it, as long as it still opens.
 use std::path::{Path, PathBuf};
 
 use idevice::{misagent::MisagentClient, IdeviceService, RsdService};
-use isideload::dev::app_ids::AppIdsApi;
-use isideload::sideload::install;
+use rootcause::Report;
+use isideload::dev::{
+    app_groups::AppGroupsApi,
+    app_ids::{AppId, AppIdsApi, Profile},
+    developer_session::DeveloperSession,
+    teams::{DeveloperTeam, TeamsApi},
+};
+use isideload::sideload::{application::Application, cert_identity::CertificateIdentity, install, sign};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::account::{self, classify, ChooseCertificates, SignInError, TwoFactorCallback};
+use crate::account::{self, classify, ChooseCertificates, SignInError, SignInErrorKind, Signer, TwoFactorCallback};
 use crate::device::err;
-use crate::{ondevice, storage};
+use crate::{identity, ondevice, storage};
 
-/// The bundle ids of an installed app (the app, then each extension in `PlugIns`), as installed, i.e. with the
-/// team id suffix the signer added.
-pub fn bundle_ids(app_dir: &Path) -> Result<Vec<String>, String> {
-    let id_of = |plist_path: &Path| -> Result<String, String> {
-        let value = plist::Value::from_file(plist_path).map_err(|e| format!("{}: {e}", plist_path.display()))?;
-        value.as_dictionary().and_then(|d| d.get("CFBundleIdentifier")).and_then(|v| v.as_string())
-            .map(str::to_string).ok_or_else(|| format!("{}: no CFBundleIdentifier", plist_path.display()))
-    };
-    let mut ids = vec![id_of(&app_dir.join("Info.plist"))?];
+/// The bundle directories that carry their own profile: the app, then each extension in `PlugIns`.
+fn bundle_dirs(app_dir: &Path) -> Vec<PathBuf> {
+    let mut dirs = vec![app_dir.to_path_buf()];
     if let Ok(entries) = std::fs::read_dir(app_dir.join("PlugIns")) {
         let mut extensions: Vec<_> = entries.filter_map(Result::ok).map(|e| e.path())
             .filter(|p| p.extension().is_some_and(|x| x == "appex")).collect();
         extensions.sort();
-        for ext in extensions {
-            ids.push(id_of(&ext.join("Info.plist"))?);
-        }
+        dirs.extend(extensions);
     }
-    Ok(ids)
+    dirs
+}
+
+/// The bundle ids of an installed app (the app, then each extension in `PlugIns`), as installed, i.e. with the
+/// team id suffix the signer added.
+pub fn bundle_ids(app_dir: &Path) -> Result<Vec<String>, String> {
+    bundle_dirs(app_dir).iter().map(|dir| bundle_id_of(dir)).collect()
 }
 
 /// The plist inside a provisioning profile (it is CMS-signed; the XML sits in the clear between the markers).
@@ -71,22 +77,27 @@ pub fn latest_expiries(installed: &[Vec<u8>], ids: &[String]) -> Vec<Renewed> {
     }).collect()
 }
 
-/// What the phone has installed for this app, read through misagent over LocalDevVPN (either route).
-pub async fn installed_profiles(app_dir: &Path, pairing: &[u8], address: &str) -> Result<(&'static str, Vec<Renewed>), String> {
-    let ids = bundle_ids(app_dir)?;
+/// Every profile installed on the phone, read through misagent over LocalDevVPN (either route).
+async fn phone_profiles(pairing: &[u8], address: &str) -> Result<(&'static str, Vec<Vec<u8>>), String> {
     let lockdown = async {
         let provider = ondevice::lockdown_provider(pairing, address)?;
         let mut agent = MisagentClient::connect(&provider).await.map_err(|e| format!("misagent: {}", err(e)))?;
         agent.copy_all().await.map_err(|e| format!("list profiles: {}", err(e)))
     }.await;
-    let (route, all) = match lockdown {
-        Ok(all) => ("lockdown", all),
+    match lockdown {
+        Ok(all) => Ok(("lockdown", all)),
         Err(first) => {
             let (mut adapter, mut handshake) = ondevice::tunnel(pairing, address).await.map_err(|e| format!("lockdown: {first}; remote pairing: {e}"))?;
             let mut agent = MisagentClient::connect_rsd(&mut adapter, &mut handshake).await.map_err(|e| format!("misagent: {}", err(e)))?;
-            ("remotePairing", agent.copy_all().await.map_err(|e| format!("list profiles: {}", err(e)))?)
+            Ok(("remotePairing", agent.copy_all().await.map_err(|e| format!("list profiles: {}", err(e)))?))
         }
-    };
+    }
+}
+
+/// What the phone has installed for this app.
+pub async fn installed_profiles(app_dir: &Path, pairing: &[u8], address: &str) -> Result<(&'static str, Vec<Renewed>), String> {
+    let ids = bundle_ids(app_dir)?;
+    let (route, all) = phone_profiles(pairing, address).await?;
     Ok((route, latest_expiries(&all, &ids)))
 }
 
@@ -123,6 +134,89 @@ async fn install_via_remote_pairing(pairing: &[u8], address: &str, profiles: &[V
     Ok(())
 }
 
+/// One bundle of the installed copy, and what the profile it was signed with says.
+#[derive(Debug, Clone)]
+pub struct InstalledBundle {
+    pub id: String,
+    /// `CFBundleName`, for registering its App ID again.
+    pub name: String,
+    pub profile: Option<plist::Dictionary>,
+}
+
+pub fn installed_bundles(app_dir: &Path) -> Result<Vec<InstalledBundle>, String> {
+    bundle_dirs(app_dir).iter().map(|dir| {
+        let info = plist::Value::from_file(dir.join("Info.plist")).ok().and_then(|v| v.into_dictionary());
+        let name = info.as_ref().and_then(|d| d.get("CFBundleName")).and_then(|v| v.as_string()).unwrap_or("Nuvio Z").to_string();
+        let profile = std::fs::read(dir.join("embedded.mobileprovision")).ok().and_then(|b| profile_plist(&b));
+        Ok(InstalledBundle { id: bundle_id_of(dir)?, name, profile })
+    }).collect()
+}
+
+fn strings(value: Option<&plist::Value>) -> Vec<String> {
+    value.and_then(|v| v.as_array()).map(|list| list.iter().filter_map(|v| v.as_string()).map(str::to_string).collect()).unwrap_or_default()
+}
+
+/// The team that signed the installed copy: from its profile, else the suffix the signer put on the bundle id.
+pub fn installed_team(app: &InstalledBundle) -> Option<String> {
+    if let Some(team) = app.profile.as_ref().and_then(|p| strings(p.get("TeamIdentifier")).into_iter().next()) {
+        return Some(team);
+    }
+    identity::team_suffix(&app.id).map(str::to_string)
+}
+
+/// The App Groups a profile allows.
+fn app_groups(profile: &plist::Dictionary) -> Vec<String> {
+    strings(profile.get("Entitlements").and_then(|v| v.as_dictionary()).and_then(|d| d.get("com.apple.security.application-groups")))
+}
+
+fn developer_certificates(profile: &plist::Dictionary) -> Vec<Vec<u8>> {
+    profile.get("DeveloperCertificates").and_then(|v| v.as_array())
+        .map(|list| list.iter().filter_map(|v| v.as_data()).map(<[u8]>::to_vec).collect()).unwrap_or_default()
+}
+
+/// Why a fresh profile would not keep the installed copy opening, although Apple issued it. iOS runs a copy only on a
+/// profile that lists the certificate it was signed with and every App Group in its signature.
+pub fn unusable(installed: &plist::Dictionary, fresh: &plist::Dictionary) -> Option<&'static str> {
+    let (ours, theirs) = (developer_certificates(installed), developer_certificates(fresh));
+    if !ours.is_empty() && !theirs.is_empty() && !ours.iter().any(|c| theirs.contains(c)) {
+        return Some("The certificate this copy was signed with is no longer in this Apple Account.");
+    }
+    let allowed = app_groups(fresh);
+    app_groups(installed).iter().any(|g| !allowed.contains(g))
+        .then_some("Apple’s new profile is missing something this copy was signed with.")
+}
+
+/// The signed-in account's team that signed the installed copy. An account can be in several teams, and Apple doesn't
+/// promise their order, so "the first one" is not good enough here.
+async fn team_of_installed(signer: &mut Signer, app: &InstalledBundle) -> Result<DeveloperTeam, SignInError> {
+    let Some(want) = installed_team(app) else {
+        return signer.get_team().await.map_err(|e| classify(&format!("{e}")));
+    };
+    let teams = signer.get_dev_session().list_teams().await.map_err(|e| classify(&format!("{e}")))?;
+    let found = teams.iter().map(|t| t.team_id.clone()).collect::<Vec<_>>().join(", ");
+    teams.into_iter().find(|t| t.team_id == want).ok_or_else(|| {
+        let mut e = SignInError::new(SignInErrorKind::OtherAccount, "This copy of Nuvio Z was signed with a different Apple Account.");
+        e.detail = format!("{} Signed by team {want}; this account has {found}.", e.summary);
+        e
+    })
+}
+
+/// Registers one of the app's bundle ids again. A free account's App IDs expire after 7 days, so an app that was
+/// installed (or last registered) over a week ago can still open while its App ID is gone; SideStore does the same on
+/// every refresh. The App Groups go back on it too, or the new profile wouldn't cover the installed signature.
+async fn register_again(session: &mut DeveloperSession, team: &DeveloperTeam, bundle: &InstalledBundle) -> Result<AppId, Report> {
+    let mut app_id = session.add_app_id(team, &bundle.name, &bundle.id, None).await?;
+    let groups = bundle.profile.as_ref().map(app_groups).unwrap_or_default();
+    if !groups.is_empty() {
+        app_id.ensure_group_feature(session, team).await?;
+    }
+    for group in groups {
+        let group = session.ensure_app_group(team, &bundle.name, &group, None).await?;
+        session.assign_app_group(team, &group, &app_id, None).await?;
+    }
+    Ok(app_id)
+}
+
 /// Renews the app at `app_dir`: Apple sign-in, a fresh profile per bundle id, installed on this phone.
 pub async fn refresh<C: TwoFactorCallback + Clone>(
     app_dir: &Path,
@@ -134,21 +228,27 @@ pub async fn refresh<C: TwoFactorCallback + Clone>(
     unattended: bool,
 ) -> Result<RefreshReport, SignInError> {
     let fail = |e: String| classify(&e);
-    let ids = bundle_ids(app_dir).map_err(fail)?;
-    let mut signer = account::sign_in_with(email, password, account::ANISETTE_SERVERS, two_factor, None, unattended).await?;
-    let team = signer.get_team().await.map_err(|e| classify(&format!("{e}")))?;
+    let bundles = installed_bundles(app_dir).map_err(fail)?;
+    let mut signer = account::sign_in_with(email, password, two_factor, None, unattended).await?;
+    let team = team_of_installed(&mut signer, &bundles[0]).await?;
     let session = signer.get_dev_session();
     let registered = session.list_app_ids(&team, None).await.map_err(|e| classify(&format!("{e}")))?;
 
     let mut renewed = Vec::new();
     let mut blobs = Vec::new();
-    for id in &ids {
-        let app_id = registered.app_ids.iter().find(|a| &a.identifier == id)
-            .ok_or_else(|| fail(format!("{id} is not registered to this Apple Account (installed with another account?)")))?;
-        let profile = session.download_team_provisioning_profile(&team, app_id, None).await.map_err(|e| classify(&format!("{e}")))?;
+    for bundle in &bundles {
+        let app_id = match registered.app_ids.iter().find(|a| a.identifier.eq_ignore_ascii_case(&bundle.id)) {
+            Some(app_id) => app_id.clone(),
+            None => register_again(session, &team, bundle).await.map_err(|e| classify(&format!("registering {} again: {e}", bundle.id)))?,
+        };
+        let profile = session.download_team_provisioning_profile(&team, &app_id, None).await.map_err(|e| classify(&format!("{e}")))?;
         let bytes: Vec<u8> = profile.encoded_profile.into();
-        let expires = profile_plist(&bytes).and_then(|d| d.get("ExpirationDate").and_then(|v| v.as_date()).map(|d| d.to_xml_format()));
-        renewed.push(Renewed { bundle_id: id.clone(), expires });
+        let fresh = profile_plist(&bytes);
+        if let Some(why) = bundle.profile.as_ref().zip(fresh.as_ref()).and_then(|(old, new)| unusable(old, new)) {
+            return Err(SignInError::new(SignInErrorKind::NeedsRepair, why));
+        }
+        let expires = fresh.and_then(|d| d.get("ExpirationDate").and_then(|v| v.as_date()).map(|d| d.to_xml_format()));
+        renewed.push(Renewed { bundle_id: bundle.id.clone(), expires });
         blobs.push(bytes);
     }
 
@@ -307,12 +407,106 @@ pub struct UpdateReport {
     pub route: &'static str,
     pub bundle_id: String,
     pub version: Option<String>,
+    /// Signed without Apple, with the certificate and profiles already on this iPhone: it runs no longer than the copy
+    /// it replaced, until it renews itself.
+    pub offline: bool,
 }
 
 /// Where an update is unpacked and signed: the app's own temporary folder on the phone.
 /// (Debug 93 touched this comment on purpose: the first in-app update test needed a release marked as a signing change.)
 fn work_dir() -> PathBuf {
     std::env::temp_dir().join("nuvioz-update")
+}
+
+fn now() -> String {
+    plist::Date::from(std::time::SystemTime::now()).to_xml_format()
+}
+
+/// The newest profile for `id` that has not run out and lists the certificate made with `key`, with that certificate.
+fn usable_profile<'a>(profiles: &'a [Vec<u8>], id: &str, key: &[u8], now: &str) -> Option<(&'a [u8], plist::Dictionary, Vec<u8>)> {
+    profiles.iter().filter_map(|bytes| {
+        let profile = profile_plist(bytes)?;
+        if profile_bundle_id(&profile).as_deref() != Some(id) {
+            return None;
+        }
+        // Both are Apple's "2026-12-24T10:00:00Z" form, which sorts as text.
+        let expires = profile.get("ExpirationDate")?.as_date()?.to_xml_format();
+        let certificate = developer_certificates(&profile).into_iter().find(|c| account::certificate_matches_key(c, key))?;
+        (expires.as_str() > now).then_some((expires, bytes.as_slice(), profile, certificate))
+    }).max_by(|a, b| a.0.cmp(&b.0)).map(|(_, bytes, profile, certificate)| (bytes, profile, certificate))
+}
+
+/// Signs the unpacked `app` with no request to Apple: this account's key, the certificate inside the profiles that
+/// already keep the installed copy opening, and those profiles. It works for as long as the installed copy does and
+/// adds no days. Refuses when the new version has a bundle the installed one doesn't (that needs a new App ID).
+/// Returns the signed app and the team.
+pub async fn sign_with_installed(app_dir: &Path, app: PathBuf, key: &[u8], on_phone: &[Vec<u8>], now: String) -> Result<(PathBuf, String), String> {
+    use isideload::dev::app_ids;
+    use rsa::pkcs8::DecodePrivateKey;
+    use x509_cert::der::Decode;
+
+    let bundles = installed_bundles(app_dir)?;
+    let team = installed_team(&bundles[0]).ok_or("this copy doesn't say who signed it")?;
+    let mut profiles = on_phone.to_vec();
+    profiles.extend(bundle_dirs(app_dir).iter().filter_map(|d| std::fs::read(d.join("embedded.mobileprovision")).ok()));
+
+    strip_team_suffix(&app, &team)?;
+    let mut app = Application::new(app).map_err(|e| format!("{e}"))?;
+    let base = app.main_bundle_id().map_err(|e| format!("{e}"))?;
+    let main = format!("{base}.{team}");
+    app.update_bundle_id(&base, &main).map_err(|e| format!("{e}"))?;
+    if main != bundles[0].id {
+        return Err(format!("this IPA would install as {main}, not as this app ({})", bundles[0].id));
+    }
+
+    let mut wanted = vec![main.clone()];
+    wanted.extend(app.bundle.app_extensions().iter().filter_map(|e| e.bundle_identifier()).map(str::to_string));
+    let mut certificate = None;
+    let mut signing: Vec<(String, app_ids::Profile, plist::Dictionary)> = Vec::new();
+    for id in &wanted {
+        let (bytes, profile, cert) = usable_profile(&profiles, id, key, &now).ok_or_else(|| format!("no usable profile for {id} on this iPhone"))?;
+        let entitlements = profile.get("Entitlements").and_then(|v| v.as_dictionary()).cloned().ok_or("profile without entitlements")?;
+        certificate.get_or_insert(cert);
+        signing.push((id.clone(), as_downloaded(bytes, &profile), entitlements));
+    }
+    let certificate = certificate.ok_or("no certificate")?;
+    let identity = CertificateIdentity {
+        machine_id: String::new(),
+        machine_name: String::new(),
+        private_key: rsa::RsaPrivateKey::from_pkcs8_der(key).map_err(|e| format!("signing key: {e}"))?,
+        certificate: x509_cert::Certificate::from_der(&certificate).map_err(|e| format!("certificate: {e}"))?,
+    };
+
+    app.bundle.write_info().map_err(|e| format!("{e}"))?;
+    for ext in app.bundle.app_extensions_mut() {
+        ext.write_info().map_err(|e| format!("{e}"))?;
+    }
+    let (_, main_profile, _) = signing.remove(0);
+    let team_named = DeveloperTeam { name: None, team_id: team.clone(), r#type: None, status: None };
+    sign::sign(&mut app, &identity, &main_profile, &mut signing, &None, &team_named, None::<fn(f32) -> std::future::Ready<()>>).await.map_err(|e| format!("{e}"))?;
+    Ok((app.bundle.bundle_dir.clone(), team))
+}
+
+/// A profile read off the phone in the shape isideload downloads them in; signing reads only the encoded bytes.
+fn as_downloaded(bytes: &[u8], profile: &plist::Dictionary) -> Profile {
+    let text = |key: &str| profile.get(key).and_then(|v| v.as_string()).unwrap_or_default().to_string();
+    Profile {
+        encoded_profile: plist::Data::new(bytes.to_vec()),
+        filename: String::new(),
+        provisioning_profile_id: String::new(),
+        name: text("Name"),
+        status: String::new(),
+        r#type: String::new(),
+        distribution_method: String::new(),
+        pro_pro_platorm: None,
+        uuid: text("UUID"),
+        date_expire: profile.get("ExpirationDate").and_then(|v| v.as_date()).unwrap_or_else(|| std::time::SystemTime::now().into()),
+        managing_app: None,
+        app_id_id: String::new(),
+        is_template_profile: false,
+        is_team_profile: None,
+        is_free_provisioning_profile: None,
+    }
 }
 
 /// Installs a newer copy of this app over itself: `source` is an https URL (checked against `sha256` when given)
@@ -354,22 +548,47 @@ pub async fn install_update<C: TwoFactorCallback + Clone>(
         path
     };
     progress("sign", 0.0);
+    let bundles = installed_bundles(app_dir).map_err(fail)?;
     let app = unpack_ipa(&ipa, &work.join("unpacked")).map_err(fail)?;
     let version = plist::Value::from_file(app.join("Info.plist")).ok()
         .and_then(|v| v.as_dictionary().and_then(|d| d.get("CFBundleShortVersionString")).and_then(|v| v.as_string()).map(str::to_string));
 
-    let mut signer = account::sign_in(email, password, account::ANISETTE_SERVERS, two_factor, choose).await?;
-    let team = signer.get_team().await.map_err(|e| classify(&format!("{e}")))?;
-    strip_team_suffix(&app, &team.team_id).map_err(fail)?;
-    let incoming = format!("{}.{}", bundle_id_of(&app).map_err(fail)?, team.team_id);
-    if incoming != installed {
-        return Err(fail(format!("this IPA would install as {incoming}, not as this app ({installed})")));
-    }
-
-    let (signed, _) = signer.sign_app(app, Some(team.clone()), false, Some(|f: f32| {
-        progress("sign", f);
-        std::future::ready(())
-    }), None, None).await.map_err(|e| classify(&format!("{e}")))?;
+    let with_apple = async {
+        let mut signer = account::sign_in(email, password, two_factor, choose).await?;
+        let team = team_of_installed(&mut signer, &bundles[0]).await?;
+        strip_team_suffix(&app, &team.team_id).map_err(fail)?;
+        let incoming = format!("{}.{}", bundle_id_of(&app).map_err(fail)?, team.team_id);
+        if incoming != installed {
+            return Err(fail(format!("this IPA would install as {incoming}, not as this app ({installed})")));
+        }
+        let (signed, _) = signer.sign_app(app.clone(), Some(team.clone()), false, Some(|f: f32| {
+            progress("sign", f);
+            std::future::ready(())
+        }), None, None).await.map_err(|e| classify(&format!("{e}")))?;
+        Ok((signed, team.team_id))
+    }.await;
+    let (signed, team, offline) = match with_apple {
+        Ok((signed, team)) => (signed, team, false),
+        // The person closed the code or the certificate prompt: that was a no, not a failure.
+        Err(e) if e.kind == SignInErrorKind::Cancelled => return Err(e),
+        // Apple won't sign it, but this iPhone still can: the update may be the very one that fixes signing.
+        Err(mut e) => {
+            progress("sign", 0.5);
+            let again = async {
+                let app = unpack_ipa(&ipa, &work.join("offline"))?;
+                let key = storage::private_key(email).ok_or("no signing key on this iPhone")?;
+                let on_phone = phone_profiles(pairing, address).await.map(|(_, all)| all).unwrap_or_default();
+                sign_with_installed(app_dir, app, &key, &on_phone, now()).await
+            }.await;
+            match again {
+                Ok((signed, team)) => (signed, team, true),
+                Err(why) => {
+                    e.detail = format!("{}\nwithout Apple: {why}", e.detail);
+                    return Err(e);
+                }
+            }
+        }
+    };
 
     // Installed last: iOS replaces (and ends) this app when it finishes.
     progress("install", 0.0);
@@ -388,7 +607,7 @@ pub async fn install_update<C: TwoFactorCallback + Clone>(
         }
     };
     let _ = std::fs::remove_dir_all(&work);
-    Ok(UpdateReport { team: team.team_id, route, bundle_id: installed, version })
+    Ok(UpdateReport { team, route, bundle_id: installed, version, offline })
 }
 
 #[cfg(test)]
@@ -419,6 +638,35 @@ mod tests {
         let found = latest_expiries(&installed, &ids);
         assert_eq!(found[0].expires.as_deref(), Some("2026-10-31T12:00:00Z"));
         assert_eq!(found[1].expires, None);
+    }
+
+    fn plist_of(xml: &str) -> plist::Dictionary {
+        plist::Value::from_reader_xml(std::io::Cursor::new(format!("<plist version=\"1.0\"><dict>{xml}</dict></plist>"))).unwrap().into_dictionary().unwrap()
+    }
+
+    /// A profile with a team, certificates (base64) and App Groups.
+    fn signed_by(team: &str, certs: &[&str], groups: &[&str]) -> plist::Dictionary {
+        let certs: String = certs.iter().map(|c| format!("<data>{c}</data>")).collect();
+        let groups: String = groups.iter().map(|g| format!("<string>{g}</string>")).collect();
+        plist_of(&format!("<key>TeamIdentifier</key><array><string>{team}</string></array><key>DeveloperCertificates</key><array>{certs}</array>\
+            <key>Entitlements</key><dict><key>com.apple.security.application-groups</key><array>{groups}</array></dict>"))
+    }
+
+    #[test]
+    fn knows_the_team_that_signed_the_installed_copy() {
+        let bundle = |id: &str, profile| InstalledBundle { id: id.into(), name: "Nuvio Z".into(), profile };
+        assert_eq!(installed_team(&bundle("com.nuvio.app.z.AAAA123456", Some(signed_by("BBBB123456", &[], &[])))).as_deref(), Some("BBBB123456"));
+        // No profile to read: the suffix the signer adds.
+        assert_eq!(installed_team(&bundle("com.nuvio.app.z.AAAA123456", None)).as_deref(), Some("AAAA123456"));
+        assert_eq!(installed_team(&bundle("com.nuvio.app.z.debug", None)), None);
+    }
+
+    #[test]
+    fn a_new_profile_must_fit_the_installed_signature() {
+        let installed = signed_by("T", &["AAAA", "BBBB"], &["group.one"]);
+        assert_eq!(unusable(&installed, &signed_by("T", &["BBBB", "CCCC"], &["group.one", "group.two"])), None);
+        assert!(unusable(&installed, &signed_by("T", &["CCCC"], &["group.one"])).unwrap().contains("certificate"));
+        assert!(unusable(&installed, &signed_by("T", &["AAAA"], &[])).unwrap().contains("missing"));
     }
 
     #[test]

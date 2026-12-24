@@ -7,7 +7,7 @@ use std::time::Duration;
 use nuvioz_installer_core::account::{self, SignInError, SignInErrorKind, Signer, TwoFactorPrompt, TwoFactorReply};
 use nuvioz_installer_core::nuvio::{self, Build};
 use nuvioz_installer_core::sidestore::{self, Channel, InstallError, Stage};
-use nuvioz_installer_core::{anisette, credentials, device, drivers, pairing, paths, selfsign, storage, update};
+use nuvioz_installer_core::{anisette, credentials, device, drivers, identity, pairing, paths, selfsign, storage, update};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::{mpsc, Mutex};
@@ -110,7 +110,7 @@ async fn place_nuvio_pairing(debug: bool) -> Result<pairing::Placed, String> {
 
 #[tauri::command]
 async fn check_anisette() -> anisette::AnisetteCheck {
-    anisette::check(anisette::DEFAULT_SERVER).await
+    anisette::check(identity::ANISETTE_SERVERS[0]).await
 }
 
 /// Signs in. When Apple asks for a code the window gets a `two-factor` event and answers with
@@ -138,7 +138,7 @@ async fn sign_in(app: AppHandle, session: State<'_, Session>, email: String, pas
             })
         }
     };
-    let result = account::sign_in(&email, &password, account::ANISETTE_SERVERS, ask, Some(ask_which_certificates(app_for_certs))).await;
+    let result = account::sign_in(&email, &password, ask, Some(ask_which_certificates(app_for_certs))).await;
     *session.replies.lock().unwrap() = None;
     match &result {
         Ok(_) if !saved && remember => {
@@ -217,13 +217,13 @@ async fn install_sidestore(app: AppHandle, session: State<'_, Session>, channel:
 /// The normal path: Nuvio Z straight from this computer (no SideStore), with its pairing file and signing key.
 /// An IPA next to the installer wins over the hosted build; `build` picks stable or Debug (Ctrl+Shift+D).
 #[tauri::command]
-async fn install_nuvio(app: AppHandle, session: State<'_, Session>, build: Build) -> Result<nuvio::Installed, InstallError> {
+async fn install_nuvio(app: AppHandle, session: State<'_, Session>, build: Build, repair: Option<bool>) -> Result<nuvio::Installed, InstallError> {
     let mut guard = session.signer.lock().await;
     let signer = guard.as_mut().ok_or_else(|| InstallError {
         stage: Stage::Sign,
         error: SignInError { kind: SignInErrorKind::Other, code: None, summary: "not signed in".into(), detail: "not signed in".into() },
     })?;
-    let result = nuvio::install(signer, build, |stage, fraction| {
+    let result = nuvio::install(signer, build, repair.unwrap_or(false), |stage, fraction| {
         let _ = app.emit("install-progress", Progress { stage, fraction });
     })
     .await;
@@ -286,7 +286,7 @@ fn reset_sign_in(session: State<'_, Session>) -> Result<(), String> {
 async fn diagnostics(session: State<'_, Session>) -> Result<serde_json::Value, String> {
     let saved = credentials::saved_email();
     let mut servers = Vec::new();
-    for server in account::ANISETTE_SERVERS {
+    for server in identity::ANISETTE_SERVERS {
         let check = anisette::check(server).await;
         servers.push(serde_json::json!({ "server": server, "reachable": check.reachable }));
     }

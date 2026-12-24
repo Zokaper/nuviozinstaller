@@ -40,19 +40,21 @@ dependency bumps of well-known crates are fine.
 ## 1b. Anisette servers from iloader (when `servers.json` exists)
 
 The workflow found that iloader (`nab138/iloader`, by the author of `isideload`) changed its anisette server
-list in its latest release, and has already copied that list into `ANISETTE_SERVERS` in
-`core/src/account.rs` (first one also as `DEFAULT_SERVER` in `core/src/anisette.rs`).
-`servers.json` has our old list, iloader's new list, the release tag and its notes. An anisette server sees the
+list or the client info it signs in with, and has already copied both into `core/src/identity.rs`
+(`ANISETTE_SERVERS`, `CLIENT_INFO`, `USER_AGENT`) and `signing.json`. **`signing.json` is live**: once this lands on
+main, every installer and iPhone reads it, without an update.
+`servers.json` has our old values, iloader's new ones, the release tag and its notes. An anisette server sees the
 device-identity requests made during sign-in, not the password, but a hostile one could still disrupt sign-in.
 
 - Fine: hosts iloader lists that belong to known sideloading projects (SideStore, StikStore, jkcoxson) or that
   were already in our list. Changing the order is fine.
 - Hold: a host on a domain with no link to those projects, a raw IP address, or plain `http://`.
-- Update the comment above `ANISETTE_SERVERS` and `DEFAULT_SERVER` to say which iloader release the list comes
+- Hold: client info that does not look like `<Mac model> <macOS;version;build> <com.apple.AuthKit/…>`.
+- Update the comments above `ANISETTE_SERVERS` and `CLIENT_INFO` to say which iloader release they come
   from and anything its notes say about the servers (for example one that "works ~50% of the time"). Keep the
   order iloader uses.
 
-Set `signing_behaviour_changed` to true for a server change: Nuvio Z on the phone signs in with the same list.
+Set `signing_behaviour_changed` to false when only these values changed: Nuvio Z on the phone reads `signing.json`.
 
 ## 2. Make it build, if it doesn't
 

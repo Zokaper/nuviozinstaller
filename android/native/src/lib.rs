@@ -2,13 +2,16 @@
 use serde::Serialize;
 use std::collections::BTreeMap;
 
-pub const VERSION: &str = "nuvio-z-installer-android/0.6.0 isideload/0.4.6+android rustls-platform-verifier/0.7.1 rusbmux/0.3.0+nuvio idevice/0.1.68 nusb/0.2.8";
+pub const VERSION: &str = "nuvio-z-installer-android/0.6.0 isideload/0.6.4+android rustls-platform-verifier/0.7.1 rusbmux/0.3.0+nuvio idevice/0.1.68 nusb/0.2.8";
 #[cfg(target_os = "android")]
 mod android_network;
 #[cfg(target_os = "android")]
 mod android_store;
 #[cfg(any(target_os = "android", test))]
 mod control;
+// The sign-in identity and server list, shared with the desktop core and the iPhone's own signer: one file.
+#[path = "../../../core/src/identity.rs"]
+mod identity;
 mod installer;
 mod installer_vfs;
 mod paired_tls;
