@@ -9,7 +9,9 @@ Last updated: 2026-12-24
 
 Report: a friend's iPhone could not renew. The app said, after a sign-in Apple accepted, "… is not registered to this
 Apple Account (installed with another account?)"; a Repair from the Android installer reset the 7 days but renewing
-still failed. Which of the first two causes it was is **not** known; both are fixed and now say different things.
+still failed. The Repair used the friend's own account, so it was not cause 2. Cause 1 fits a phone that had lapsed, but not a
+failure straight after the Repair, which registers the App IDs again. The exact message is **not** known: get the app's
+own report (Settings, Keep Nuvio Z working, Copy a report) before calling this solved.
 
 1. **App IDs expire after 7 days on a free account.** `selfsign::refresh` only looked them up. It now registers a
    missing one again with its App Group, as SideStore does on every refresh.
@@ -33,7 +35,9 @@ still failed. Which of the first two causes it was is **not** known; both are fi
 checked 2026-12-24). Phones that have it keep it, and it can be downloaded again from Purchases. **Someone new cannot get
 it, so self-renewal cannot be set up on a new iPhone.** The installer's screen now says this and points to Repair. The
 known way out is the WireGuard app talking to a small server inside Nuvio Z (`SideStore/em_proxy`, AGPL-3.0; SideStore has
-it as "EMProxy (WireGuard) Server"). Not started: it needs the maintainer's decision.
+it as "EMProxy (WireGuard) Server"). The maintainer said yes on 2026-12-24. The engine is on
+`claude/wireguard-renewal` (`core/src/loopback.rs`, our own code on boringtun, tested on a computer only): next are the
+app's export button and set-up screens, then an iPhone.
 
 Not proven: every one of these on an iPhone. Android's own Repair with 0.6.4 needs a phone and an iPhone.
 

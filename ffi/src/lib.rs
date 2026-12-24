@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use nuvioz_installer_core::account::{self, Report, SignInError, SignInErrorKind, TwoFactorPrompt, TwoFactorReply};
-use nuvioz_installer_core::{ondevice, pairing, selfsign, storage};
+use nuvioz_installer_core::{loopback, ondevice, pairing, selfsign, storage};
 use tokio::sync::oneshot;
 
 /// How long a sign-in waits for the person to type Apple's code, or to pick certificates.
@@ -46,6 +46,11 @@ static CERTIFICATES: Mutex<Option<(String, oneshot::Sender<Option<Vec<String>>>)
 static PROGRESS: Mutex<Option<String>> = Mutex::new(None);
 /// One Apple job at a time: opening the app and a Shortcuts run can both start a refresh.
 static BUSY: Mutex<()> = Mutex::new(());
+
+/// Our end of the WireGuard tunnel, for as long as the call that needs the phone's services runs.
+fn tunnel_end() -> Option<Arc<loopback::Loopback>> {
+    loopback::running(&storage::SecretStorage::new())
+}
 
 fn arg(p: *const c_char) -> Option<String> {
     if p.is_null() {
@@ -126,6 +131,7 @@ pub extern "C" fn nzs_probe(documents_dir: *const c_char, address: *const c_char
         Ok(b) => b,
         Err(e) => return give(serde_json::json!({ "pairingFile": "missing", "error": e })),
     };
+    let _tunnel = tunnel_end();
     let probe = runtime().block_on(ondevice::probe(&bytes, &address));
     give(serde_json::json!({ "pairingFile": "found", "pairingBytes": bytes.len(), "probe": probe }))
 }
@@ -154,6 +160,7 @@ pub extern "C" fn nzs_installed_profiles(app_dir: *const c_char, documents_dir: 
         Ok(b) => b,
         Err(e) => return give(serde_json::json!({ "ok": false, "error": format!("no pairing file: {e}") })),
     };
+    let _tunnel = tunnel_end();
     match runtime().block_on(selfsign::installed_profiles(&PathBuf::from(app_dir), &pairing, &address)) {
         Ok((route, profiles)) => give(serde_json::json!({ "ok": true, "route": route, "profiles": profiles })),
         Err(e) => give(serde_json::json!({ "ok": false, "error": e })),
@@ -182,6 +189,7 @@ pub extern "C" fn nzs_refresh(
         Ok(b) => b,
         Err(e) => return give(other(format!("no pairing file: {e}"))),
     };
+    let _tunnel = tunnel_end();
     let asked = Arc::new(AtomicBool::new(false));
     let result = runtime().block_on(selfsign::refresh(&PathBuf::from(app_dir), &pairing, &address, &email, &password, two_factor(interactive, asked.clone()), !interactive));
     drop(password);
@@ -217,6 +225,7 @@ pub extern "C" fn nzs_install_update(
         Err(e) => return give(other(format!("no pairing file: {e}"))),
     };
     let _ = selfsign::import_signing_key(&PathBuf::from(&documents));
+    let _tunnel = tunnel_end();
     let asked = Arc::new(AtomicBool::new(false));
     let progress = |stage: &'static str, fraction: f32| {
         *PROGRESS.lock().unwrap() = Some(serde_json::json!({ "stage": stage, "fraction": fraction.clamp(0.0, 1.0) }).to_string());
@@ -315,11 +324,29 @@ pub extern "C" fn nzs_reset_sign_in() -> *mut c_char {
     }
 }
 
-/// Whether LocalDevVPN answers at `address` (NULL: 10.7.0.1). Quick; no pairing, no Apple.
+/// The file to import into the WireGuard app, once, for a phone without LocalDevVPN: `{ name, config }` or `{ error }`.
+/// Makes this phone's keys the first time; from then on every call here that needs the phone runs our end of the tunnel.
+#[no_mangle]
+pub extern "C" fn nzs_wireguard_config() -> *mut c_char {
+    match loopback::Keys::saved_or_new(&storage::SecretStorage::new()) {
+        Ok(keys) => give(serde_json::json!({ "name": loopback::TUNNEL_NAME, "config": keys.config() })),
+        Err(e) => give(serde_json::json!({ "error": e })),
+    }
+}
+
+/// Whether this phone's WireGuard file was ever made.
+#[no_mangle]
+pub extern "C" fn nzs_wireguard_set_up() -> bool {
+    loopback::Keys::saved(&storage::SecretStorage::new()).is_some()
+}
+
+/// Whether the VPN answers at `address` (NULL: 10.7.0.1). No pairing, no Apple. Up to 1.5 s, or 6 s with WireGuard.
 #[no_mangle]
 pub extern "C" fn nzs_vpn_reachable(address: *const c_char) -> bool {
     let address = arg(address).unwrap_or_else(|| ondevice::LOOPBACK.to_string());
-    runtime().block_on(ondevice::reachable(&address))
+    let tunnel = tunnel_end();
+    let wait = Duration::from_millis(if tunnel.is_some() { 6000 } else { 1500 });
+    runtime().block_on(ondevice::reachable(&address, wait))
 }
 
 /// This library's version.

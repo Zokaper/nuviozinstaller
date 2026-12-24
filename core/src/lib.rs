@@ -8,6 +8,7 @@ pub mod credentials;
 pub mod device;
 pub mod drivers;
 pub mod identity;
+pub mod loopback;
 pub mod nuvio;
 pub mod ondevice;
 pub mod pairing;

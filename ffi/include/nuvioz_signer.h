@@ -49,7 +49,13 @@ char *nzs_signing_state(const char *email);
 // Forgets the anisette identity. JSON.
 char *nzs_reset_sign_in(void);
 
-// Whether LocalDevVPN answers at address (may be NULL: 10.7.0.1). Quick; no pairing, no Apple.
+// The file to import into the WireGuard app, for a phone without LocalDevVPN: { name, config } as JSON.
+char *nzs_wireguard_config(void);
+
+// Whether that file was ever made on this phone.
+bool nzs_wireguard_set_up(void);
+
+// Whether the VPN answers at address (may be NULL: 10.7.0.1). No pairing, no Apple. Up to 1.5 s, or 6 s with WireGuard.
 bool nzs_vpn_reachable(const char *address);
 
 // This library's version.

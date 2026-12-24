@@ -46,6 +46,8 @@ jobs:
             nzs_string_free(nzs_signing_state(0));
             nzs_string_free(nzs_reset_sign_in());
             nzs_vpn_reachable(0);
+            nzs_wireguard_set_up();
+            nzs_string_free(nzs_wireguard_config());
             nzs_string_free(nzs_version());
             return 0;
           }

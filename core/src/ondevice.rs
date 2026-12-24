@@ -112,17 +112,20 @@ async fn via_remote_pairing(addr: IpAddr, pairing: &[u8]) -> Result<plist::Dicti
     Ok(apps.into_iter().collect())
 }
 
-/// Whether LocalDevVPN is up: something answers at `address` on the lockdown or the remote-pairing port. Quick
-/// (no pairing, no Apple), so the app can say "connect LocalDevVPN" before it signs in for nothing.
-pub async fn reachable(address: &str) -> bool {
+/// Whether the VPN is up (LocalDevVPN, or WireGuard with our own end running): something answers at `address` on the
+/// lockdown or the remote-pairing port. No pairing, no Apple, so the app can say "connect it" before it signs in for
+/// nothing. `wait`: LocalDevVPN answers at once, WireGuard may first have to open its tunnel, which it tries every 5 s.
+pub async fn reachable(address: &str, wait: Duration) -> bool {
     let Ok(addr) = address.parse::<IpAddr>() else { return false };
-    for port in [62078, RP_PORT] {
-        let attempt = tokio::time::timeout(Duration::from_millis(1500), tokio::net::TcpStream::connect(SocketAddr::new(addr, port))).await;
-        if matches!(attempt, Ok(Ok(_))) {
-            return true;
-        }
+    let attempt = |port| async move {
+        matches!(tokio::time::timeout(wait, tokio::net::TcpStream::connect(SocketAddr::new(addr, port))).await, Ok(Ok(_)))
+    };
+    let (lockdown, pairing) = (attempt(62078), attempt(RP_PORT));
+    tokio::pin!(lockdown, pairing);
+    tokio::select! {
+        ok = &mut lockdown => ok || pairing.await,
+        ok = &mut pairing => ok || lockdown.await,
     }
-    false
 }
 
 /// Tries both routes to the phone's own services and lists user apps through whichever works.
