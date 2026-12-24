@@ -29,6 +29,12 @@ still failed. Which of the first two causes it was is **not** known; both are fi
 7. **Auto-release had been failing silently since 2026-12-13**: isideload 0.6 needs rootcause 0.13 and did not compile, and
    `bash -e` ended the job before the review or the issue. Both fixed; it now follows iloader's client info too.
 
+**LocalDevVPN is off the App Store** (since about 2026-12-09; its README says so, and the id answers 404 in ten countries,
+checked 2026-12-24). Phones that have it keep it, and it can be downloaded again from Purchases. **Someone new cannot get
+it, so self-renewal cannot be set up on a new iPhone.** The installer's screen now says this and points to Repair. The
+known way out is the WireGuard app talking to a small server inside Nuvio Z (`SideStore/em_proxy`, AGPL-3.0; SideStore has
+it as "EMProxy (WireGuard) Server"). Not started: it needs the maintainer's decision.
+
 Not proven: every one of these on an iPhone. Android's own Repair with 0.6.4 needs a phone and an iPhone.
 
 ## Release and repository split

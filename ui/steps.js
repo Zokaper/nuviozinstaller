@@ -246,17 +246,23 @@ function buildSteps(ctx) {
   },
   {
     id: "localdevvpn",
-    title: "Get LocalDevVPN from the App Store",
+    // Apple took it off the App Store around 2026-12-09. Only someone who had it before can still download it.
+    title: "Get LocalDevVPN back from your purchases",
     lead: direct
-      ? `${nuvioName} uses it to renew itself without a computer. It’s free and doesn’t send your internet anywhere.`
-      : "SideStore uses it to refresh your apps without a computer. It’s free and doesn’t send your internet anywhere.",
+      ? `${nuvioName} renews itself through it. Apple removed it from the App Store in December, but if you’ve ever had it you can still download it again.`
+      : "SideStore refreshes your apps through it. Apple removed it from the App Store in December, but if you’ve ever had it you can still download it again.",
     cards: [
-      { art: Art.qr("localDevVpn"), n: 1, cap: "Scan with your iPhone camera", sub: "or search “LocalDevVPN”" },
-      { art: Art.store({ name: "LocalDevVPN", subtitle: "Utilities", tile: "green", icon: "shieldCheck", hl: 2 }), n: 2, cap: "Tap Get" },
+      { art: Art.list([{ header: "App Store account", rows: [{ label: "Purchased", hl: 1 }] }]), n: 1, cap: "In the App Store, tap your picture, then Purchased", sub: "On some versions it’s called Apps. Search it for “LocalDevVPN”" },
+      { art: Art.store({ name: "LocalDevVPN", subtitle: "Utilities", tile: "green", icon: "shieldCheck", hl: 2 }), n: 2, cap: "Download it", sub: "The button is a cloud if you’ve had it before" },
       { art: Art.alert({ title: "“LocalDevVPN” Would Like to Add VPN Configurations", message: "All network activity on this iPhone may be filtered or monitored when using VPN.", buttons: [{ label: "Allow", bold: true, hl: 3 }, { label: "Don’t Allow" }] }), n: 3, cap: "Open it and tap Allow", sub: "iOS shows this for every VPN app. LocalDevVPN only talks to this iPhone itself" },
     ],
     status: { kind: "wait", text: "Waiting for LocalDevVPN…", sub: "continues by itself" },
     watch: (d) => Boolean(d.apps && d.apps.localDevVpn),
+    alternates: [
+      ["I’ve never had it", direct
+        ? [`${nuvioName} is installed and works, but it can’t renew itself without LocalDevVPN.`, "Until there’s another way, plug the iPhone in and run <b>Repair</b> here before every 7 days are up. Everything in it stays."]
+        : ["SideStore can’t refresh your apps without it. Plug the iPhone in and install again here before every 7 days are up."]],
+    ],
   },
   {
     id: "vpn-connect",
