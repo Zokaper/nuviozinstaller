@@ -18,7 +18,8 @@ Last updated: 2026-12-24
   renewal by hand, with a code from Apple.** Unattended renewals say so instead of asking Apple.
 - A single 503 is no longer final: asked again for 10 seconds, then checked whether Apple is down for everybody.
 - An address Apple doesn't know now gets `-1 "Unexpected response from IDMS Server"`, which we show as it is.
-- Not proven yet: a complete sign-in with 1.0.2, and signing and installing with its new entitlement handling.
+- Proven 2026-12-28 on Windows with a real account (`lab_iphone`): sign-in with a code, then signing and installing Nuvio Z
+  Debug 132, extension included, on an iPhone 14 Pro. Not proven: renewing on the phone itself, and the installer's own screens.
 
 ## Renewal and sign-in repair (2026-12-24, `claude/signing-fix`)
 
