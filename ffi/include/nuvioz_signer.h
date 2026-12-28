@@ -58,6 +58,9 @@ bool nzs_wireguard_set_up(void);
 // Whether the VPN answers at address (may be NULL: 10.7.0.1). No pairing, no Apple. Up to 1.5 s, or 6 s with WireGuard.
 bool nzs_vpn_reachable(const char *address);
 
+// Whether the phone answers through our WireGuard tunnel, and not through LocalDevVPN. Up to 6 s.
+bool nzs_wireguard_reachable(void);
+
 // This library's version.
 char *nzs_version(void);
 

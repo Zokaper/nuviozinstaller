@@ -116,9 +116,17 @@ async fn via_remote_pairing(addr: IpAddr, pairing: &[u8]) -> Result<plist::Dicti
 /// lockdown or the remote-pairing port. No pairing, no Apple, so the app can say "connect it" before it signs in for
 /// nothing. `wait`: LocalDevVPN answers at once, WireGuard may first have to open its tunnel, which it tries every 5 s.
 pub async fn reachable(address: &str, wait: Duration) -> bool {
+    reachable_from(address, wait, None).await
+}
+
+/// The same, counting only connections that leave from `own` (each VPN gives this phone another address).
+pub async fn reachable_from(address: &str, wait: Duration, own: Option<IpAddr>) -> bool {
     let Ok(addr) = address.parse::<IpAddr>() else { return false };
     let attempt = |port| async move {
-        matches!(tokio::time::timeout(wait, tokio::net::TcpStream::connect(SocketAddr::new(addr, port))).await, Ok(Ok(_)))
+        match tokio::time::timeout(wait, tokio::net::TcpStream::connect(SocketAddr::new(addr, port))).await {
+            Ok(Ok(stream)) => own.is_none() || stream.local_addr().ok().map(|a| a.ip()) == own,
+            _ => false,
+        }
     };
     let (lockdown, pairing) = (attempt(62078), attempt(RP_PORT));
     tokio::pin!(lockdown, pairing);
@@ -156,4 +164,19 @@ pub async fn probe(pairing: &[u8], address: &str) -> OnDeviceProbe {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_the_named_way_counts() {
+        let _phone = tokio::net::TcpListener::bind(("127.0.0.1", 62078)).await.unwrap();
+        let wait = Duration::from_secs(1);
+        let from = |ip: &str| Some(ip.parse::<IpAddr>().unwrap());
+        assert!(reachable("127.0.0.1", wait).await);
+        assert!(reachable_from("127.0.0.1", wait, from("127.0.0.1")).await);
+        assert!(!reachable_from("127.0.0.1", wait, from("10.7.0.10")).await);
+    }
 }

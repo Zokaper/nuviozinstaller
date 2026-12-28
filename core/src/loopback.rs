@@ -22,7 +22,7 @@ use crate::ondevice::LOOPBACK;
 /// Not WireGuard's usual 51820: SideStore's own server uses that on the same phone.
 pub const PORT: u16 = 51871;
 /// The phone's address inside the tunnel.
-const PHONE: Ipv4Addr = Ipv4Addr::new(10, 7, 0, 10);
+pub const PHONE: Ipv4Addr = Ipv4Addr::new(10, 7, 0, 10);
 /// Both private keys, ours then WireGuard's.
 const KEYS: &str = "wireguard_keys";
 /// How the file is named in WireGuard, and so in the Shortcuts VPN list.

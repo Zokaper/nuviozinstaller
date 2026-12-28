@@ -349,6 +349,14 @@ pub extern "C" fn nzs_vpn_reachable(address: *const c_char) -> bool {
     runtime().block_on(ondevice::reachable(&address, wait))
 }
 
+/// Whether the phone answers through our WireGuard tunnel, and not through LocalDevVPN, which has the same address.
+#[no_mangle]
+pub extern "C" fn nzs_wireguard_reachable() -> bool {
+    let Some(_tunnel) = tunnel_end() else { return false };
+    let own = std::net::IpAddr::V4(loopback::PHONE);
+    runtime().block_on(ondevice::reachable_from(ondevice::LOOPBACK, Duration::from_secs(6), Some(own)))
+}
+
 /// This library's version.
 #[no_mangle]
 pub extern "C" fn nzs_version() -> *mut c_char {
