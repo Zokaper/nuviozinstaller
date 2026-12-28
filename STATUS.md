@@ -12,7 +12,9 @@ Last updated: 2026-12-28
   An iPhone that still has LocalDevVPN keeps today's steps, and "I use WireGuard" / "I use LocalDevVPN" switches the walkthrough.
 - The steps match Nuvio Z's own set-up from Debug 134 on. **Publish this only together with, or after, that app version**:
   an older Nuvio Z has no "Add to WireGuard" button outside its developer rows.
-- **The tunnel itself has never run on an iPhone yet.** That has to work before any of this ships.
+- **The tunnel works on an iPhone** (14 Pro, Nuvio Z Debug 134, 2026-12-28/29): renewed by hand, and from Shortcuts with Nuvio Z closed and the VPN
+  off at the start. iOS lists it in Set VPN as "NuvioZ, WireGuard". A first install guided by these new steps has not been tried.
+- `nzs_wireguard_reachable` (`37323d7`) tells our tunnel from LocalDevVPN, which answers at the same address.
 - "I see something else" did nothing on every screen except Trust in 3.1.0-alpha.2 and probably earlier (the sheet was
   registered, then thrown away by the redraw). Fixed; every screen's sheet was opened in Edge, in all five variants.
 
