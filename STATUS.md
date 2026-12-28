@@ -1,9 +1,8 @@
-Last updated: 2026-12-24
+Last updated: 2026-12-28
 
 | Branch | Version | Current work |
 | --- | --- | --- |
-| `main` | `3.1.0-alpha.1` | Published for Windows, universal Mac and signed Android; real self-update tests deferred |
-| `claude/signing-fix` | `3.1.0-alpha.2` | Renewal and sign-in fixes, isideload 0.6.4. Not released; nothing in it has run on an iPhone yet |
+| `main` | `3.1.0-alpha.2` | Published 2026-12-28 for Windows, universal Mac and signed Android, marked Important. Holds `claude/signing-fix` and `claude/wireguard-renewal` |
 
 ## Apple refuses every sign-in made before 2026-12-26 (found 2026-12-28, `claude/wireguard-renewal`)
 
@@ -20,9 +19,10 @@ Last updated: 2026-12-24
 - An address Apple doesn't know now gets `-1 "Unexpected response from IDMS Server"`, which we show as it is.
 - Proven 2026-12-28 on Windows with a real account (`lab_iphone`): sign-in with a code, then signing and installing Nuvio Z
   Debug 132, extension included, on an iPhone 14 Pro. Not proven: renewing on the phone itself.
-- **`3.1.0-alpha.2` is built and unpublished**: run 52347185109 at `25937f0`, Windows, universal Mac and signed Android. The
+- **`3.1.0-alpha.2` is published** (2026-12-28), the files of run 52347185109 at `25937f0`: Windows, universal Mac and signed Android. The
   Windows one repaired Nuvio Z Debug on that iPhone from start to finish (2026-12-28), with the remembered sign-in. Not
-  tried: the Mac and Android ones, an account that is asked for a code, and `signing.json` from `main`.
+  tried: the Mac and Android ones, and an account that is asked for a code. The published Windows alpha.1 showed the
+  Important banner and updated itself to alpha.2, the first real run of that; Mac and Android updates are still untried.
 - **Signing needs about three times the size of the app's program file for a moment** (1.2 GB for a Debug build, 0.9 GB for
   a release), because `macho-ac` lets a full buffer double when it adds the signature. On a PC with no memory left the
   installer's window simply went away (`memory allocation of 779118096 bytes failed`). Pressing Repair again was enough.
