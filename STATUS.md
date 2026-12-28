@@ -19,7 +19,13 @@ Last updated: 2026-12-24
 - A single 503 is no longer final: asked again for 10 seconds, then checked whether Apple is down for everybody.
 - An address Apple doesn't know now gets `-1 "Unexpected response from IDMS Server"`, which we show as it is.
 - Proven 2026-12-28 on Windows with a real account (`lab_iphone`): sign-in with a code, then signing and installing Nuvio Z
-  Debug 132, extension included, on an iPhone 14 Pro. Not proven: renewing on the phone itself, and the installer's own screens.
+  Debug 132, extension included, on an iPhone 14 Pro. Not proven: renewing on the phone itself.
+- **`3.1.0-alpha.2` is built and unpublished**: run 52347185109 at `25937f0`, Windows, universal Mac and signed Android. The
+  Windows one repaired Nuvio Z Debug on that iPhone from start to finish (2026-12-28), with the remembered sign-in. Not
+  tried: the Mac and Android ones, an account that is asked for a code, and `signing.json` from `main`.
+- **Signing needs about three times the size of the app's program file for a moment** (1.2 GB for a Debug build, 0.9 GB for
+  a release), because `macho-ac` lets a full buffer double when it adds the signature. On a PC with no memory left the
+  installer's window simply went away (`memory allocation of 779118096 bytes failed`). Pressing Repair again was enough.
 
 ## Renewal and sign-in repair (2026-12-24, `claude/signing-fix`)
 
