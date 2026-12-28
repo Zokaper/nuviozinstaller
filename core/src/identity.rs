@@ -177,11 +177,50 @@ pub fn server_order(servers: &[String], pinned: Option<&str>, has_identity: bool
 /// Whether Apple turned this device's identity away: -29004 "possible environment mismatch", or a bare 503 from the
 /// sign-in address itself. Both come before Apple looks at the account. The 503 was seen 2026-12-24 with a made-up
 /// account: every identity made as `mac-ani.jkcoxson.com` described itself got it, and the same server with the current
-/// client info did not. So it is no outage to wait out: only a new identity helps.
+/// client info did not. A single 503 does not say that yet: see `WAITS`.
 pub fn refused(error: &str) -> bool {
+    let lower = error.to_lowercase();
+    lower.contains("error -29004") || lower.contains("environment mismatch") || turned_away(error)
+}
+
+/// Apple's sign-in address answered with a bare 503.
+pub fn turned_away(error: &str) -> bool {
     let error = error.to_lowercase();
-    error.contains("error -29004") || error.contains("environment mismatch")
-        || (error.contains("503") && error.contains("(https://gsa.apple.com/grandslam/gsservice2)"))
+    error.contains("503") && error.contains("(https://gsa.apple.com/grandslam/gsservice2)")
+}
+
+/// Seconds before asking Apple again after a 503. Measured 2026-12-28 with requests that name no account: the client
+/// info of the jkcoxson servers got it every time, but the one of the SideStore and StikStore servers, which works, also
+/// got it on 3 of 9. Giving that identity up after one would cost the person a code from Apple, or a renewal by hand.
+/// Together short enough for a renewal in the background.
+pub const WAITS: [u64; 3] = [1, 3, 6];
+
+/// After a 503 that stayed: does Apple answer anybody? Sends an empty request, without an account, as `client`. False
+/// when that gets a 5xx too, or nothing at all: then Apple is down for everyone and a new identity would be refused as well,
+/// while the saved one is lost. Any other answer, also a refusal of the empty request, means the door is open.
+pub async fn apple_answers(client: &Client) -> bool {
+    const EMPTY: &str = concat!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>Header</key><dict><key>Version</key>"#,
+        r#"<string>1.0.1</string></dict><key>Request</key><dict></dict></dict></plist>"#
+    );
+    // isideload's own client: Apple's address has a certificate of Apple's, which nothing else trusts.
+    let Ok(http) = isideload::auth::grandslam::GrandSlam::build_reqwest_client(false, None) else { return false };
+    for wait in [0, 1, 2] {
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+        let sent = http.post("https://gsa.apple.com/grandslam/GsService2")
+            .timeout(Duration::from_secs(8))
+            .header("X-Mme-Client-Info", &client.client_info)
+            .header("User-Agent", &client.user_agent)
+            .header("Content-Type", "text/x-xml-plist")
+            .header("Accept", "text/x-xml-plist")
+            .header("X-Apple-App-Info", "com.apple.gs.xcode.auth")
+            .body(EMPTY)
+            .send().await;
+        if sent.is_ok_and(|answer| !answer.status().is_server_error()) {
+            return true;
+        }
+    }
+    false
 }
 
 /// The team id the signer put at the end of an installed copy's bundle id (`com.nuvio.app.z.TEAM123456`), if any.
@@ -247,6 +286,16 @@ mod tests {
         assert_eq!(store.retrieve(OLD_STATE_KEY).unwrap(), None);
         // And it stays that way on every later sign-in.
         assert_eq!(client_for(&store, &Signing::built_in().client).unwrap(), None);
+    }
+
+    #[test]
+    fn only_apples_own_503_is_worth_asking_again() {
+        let apple = "HTTP status server error (503 Service Temporarily Unavailable) for url (https://gsa.apple.com/grandslam/GsService2)";
+        assert!(turned_away(apple) && refused(apple));
+        let mismatch = "Auth error -29004: This action could not be completed due to possible environment mismatch.";
+        assert!(refused(mismatch) && !turned_away(mismatch), "final: Apple looked at the identity");
+        assert!(!refused("HTTP status server error (503 Service Temporarily Unavailable) for url (https://mac-ani.jkcoxson.com/v3/get_headers)"));
+        assert!(WAITS.iter().sum::<u64>() <= 10);
     }
 
     #[test]

@@ -16,6 +16,9 @@ async fn main() {
     args.retain(|a| a != "--server-info");
     let signing = identity::Signing::built_in();
     let servers = if args.is_empty() { signing.servers.clone() } else { args };
+    // Whether Apple answers an empty request at all: as the current client info, and as the one it turns away since 2026-12.
+    let old = identity::Client { client_info: "<Mac15,7> <macOS;27.0;26A5378j> <com.apple.AuthKit/1 (com.apple.akd/1.0)>".into(), user_agent: "akd/1.0 CFNetwork/808.1.4".into() };
+    println!("Apple answers us: {}; the jkcoxson servers' client info: {}", identity::apple_answers(&signing.client).await, identity::apple_answers(&old).await);
     let never = |_p: account::TwoFactorPrompt| async { Ok::<_, account::Report>(account::TwoFactorReply::Abort) };
     for server in servers {
         let provider = identity::provider(Box::new(InMemoryStorage::new()), &server, &signing.client).expect("provider");

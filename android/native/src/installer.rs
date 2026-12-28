@@ -582,6 +582,7 @@ pub async fn perform(
             })
         };
         let mut retried = false;
+        let mut waits = crate::identity::WAITS.iter();
         loop {
             match account.login(request.password.as_str(), callback).await {
                 Ok(()) => {
@@ -595,6 +596,16 @@ pub async fn perform(
                     if !retried && (details.contains("-22410") || details.contains("-22421")) {
                         retried = true;
                         continue;
+                    }
+                    if crate::identity::turned_away(&details) {
+                        // As in the core's `sign_in_on`: ask again first, and keep the identity when Apple is down.
+                        if let Some(wait) = waits.next() {
+                            tokio::time::sleep(Duration::from_secs(*wait)).await;
+                            continue;
+                        }
+                        if !crate::identity::apple_answers(&signing.client).await {
+                            return Err(("apple_sign_in", "No configured sign-in server succeeded"));
+                        }
                     }
                     if crate::identity::refused(&details) {
                         crate::identity::reset(&request.storage)

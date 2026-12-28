@@ -262,6 +262,7 @@ async fn sign_in_on<C: TwoFactorCallback + Clone>(email: &str, password: &str, s
     let email = email.trim().to_lowercase();
     let mut last = None;
     let mut retried = false;
+    let mut waits = identity::WAITS.iter();
     let mut index = 0;
     let mut account = loop {
         let Some(server) = servers.get(index) else {
@@ -281,6 +282,18 @@ async fn sign_in_on<C: TwoFactorCallback + Clone>(email: &str, password: &str, s
             Ok(()) => break account,
             Err(e) => {
                 let mut e = classify(&format!("{e}"));
+                if identity::turned_away(&e.detail) {
+                    // Now and then Apple says this to an identity it takes the next second. The account was not looked at.
+                    if let Some(wait) = waits.next() {
+                        tokio::time::sleep(std::time::Duration::from_secs(*wait)).await;
+                        last = Some(e);
+                        continue;
+                    }
+                    if !identity::apple_answers(client).await {
+                        e.kind = SignInErrorKind::ServerUnavailable;
+                        return Err(e);
+                    }
+                }
                 match after_failure(&e, server, retried, unattended) {
                     AfterFailure::RetrySame => {
                         retried = true;
@@ -289,6 +302,7 @@ async fn sign_in_on<C: TwoFactorCallback + Clone>(email: &str, password: &str, s
                     AfterFailure::NextServer => index += 1,
                     AfterFailure::NewIdentity => {
                         identity::reset(&SecretStorage::new()).map_err(|e| classify(&format!("{e}")))?;
+                        waits = identity::WAITS.iter();
                         // Refused although it was made a moment ago: this server's identities don't work today.
                         if !had_identity {
                             index += 1;
