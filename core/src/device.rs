@@ -45,6 +45,7 @@ pub struct DeviceSnapshot {
 pub struct Apps {
     pub sidestore: Option<AppInfo>,
     pub local_dev_vpn: Option<AppInfo>,
+    pub wire_guard: Option<AppInfo>,
     pub nuvio_stable: Option<AppInfo>,
     pub nuvio_debug: Option<AppInfo>,
 }
@@ -73,6 +74,7 @@ pub enum PairingState {
 pub enum AppKind {
     SideStore,
     LocalDevVpn,
+    WireGuard,
     NuvioStable,
     NuvioDebug,
 }
@@ -85,6 +87,8 @@ pub fn classify(bundle: &str, display_name: Option<&str>) -> Option<AppKind> {
         Some(AppKind::SideStore)
     } else if lower.starts_with("com.jkcoxson.localdevvpn") {
         Some(AppKind::LocalDevVpn)
+    } else if lower == "com.wireguard.ios" {
+        Some(AppKind::WireGuard)
     } else if lower.starts_with("com.nuvio.app.z.debug") {
         Some(AppKind::NuvioDebug)
     } else if lower == "com.nuvio.app.z" || lower.starts_with("com.nuvio.app.z.") {
@@ -201,6 +205,7 @@ pub async fn probe() -> DeviceSnapshot {
                 let slot = match kind {
                     AppKind::SideStore => &mut apps.sidestore,
                     AppKind::LocalDevVpn => &mut apps.local_dev_vpn,
+                    AppKind::WireGuard => &mut apps.wire_guard,
                     AppKind::NuvioStable => &mut apps.nuvio_stable,
                     AppKind::NuvioDebug => &mut apps.nuvio_debug,
                 };
@@ -247,6 +252,13 @@ mod tests {
         assert_eq!(classify("com.SideStore.SideStore.ABCDE12345", None), Some(AppKind::SideStore));
         assert_eq!(classify("com.example.nightly.ABCDE12345", Some("SideStore")), Some(AppKind::SideStore));
         assert_eq!(classify("com.example.other", Some("Other")), None);
+    }
+
+    #[test]
+    fn classifies_the_vpn_apps() {
+        assert_eq!(classify("com.wireguard.ios", Some("WireGuard")), Some(AppKind::WireGuard));
+        assert_eq!(classify("com.jkcoxson.LocalDevVPN", None), Some(AppKind::LocalDevVpn));
+        assert_eq!(classify("com.wireguard.other", None), None);
     }
 
     #[test]

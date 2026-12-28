@@ -36,6 +36,18 @@ function buildSteps(ctx) {
   const direct = ctx.target !== "sidestore";
   const nuvioName = ctx.debugBuild ? "Nuvio Z Debug" : "Nuvio Z";
   const repair = direct && ctx.mode === "repair";
+  // Which VPN app Nuvio Z renews itself through. Apple took LocalDevVPN off the App Store in December 2026, so only an
+  // iPhone that still has it uses it; everyone else gets WireGuard, with a file Nuvio Z makes. Remembered, because
+  // the phone's app list is gone while it is unplugged. The daily refresh offers the other one ("otherVpn").
+  if (ctx.device?.apps && !ctx.vpnPicked) ctx.useLocalDevVpn = Boolean(ctx.device.apps.localDevVpn);
+  const wireGuard = direct && !ctx.useLocalDevVpn;
+  const VPN = wireGuard ? "NuvioZ" : "LocalDevVPN";
+  const noConnectionFile = {
+    liveStatus: (d) => d.nuvioPairing === false
+      ? { kind: "warn", text: `${nuvioName} is missing its connection file.`, sub: `Keep the iPhone plugged in and ${CLICK.toLowerCase()} Add the connection file again below.` }
+      : null,
+    links: [{ label: "Add the connection file again", action: "placeNuvioPairing" }],
+  };
   const missing = repair && ctx.device?.apps && !(ctx.debugBuild ? ctx.device.apps.nuvioDebug : ctx.device.apps.nuvioStable);
   const target = direct ? nuvioName : "SideStore";
   // Android (see forAndroid below): this phone is the host. Shared copy names the host with these.
@@ -244,13 +256,60 @@ function buildSteps(ctx) {
       ["The email shown isn’t mine", [`Tap the one that matches the account you signed in with on ${HERE}.`]],
     ],
   },
+  // Nuvio Z itself makes the file (each iPhone has its own keys), so WireGuard comes first, then Nuvio Z's own set-up.
+  ...(wireGuard ? [{
+    id: "wireguard",
+    title: "Get WireGuard from the App Store",
+    lead: `iOS lets ${nuvioName} renew itself only through a VPN that leads back to the iPhone. WireGuard is a free VPN app that can do that. Nothing leaves the iPhone.`,
+    cards: [
+      { art: Art.qr("wireGuard"), n: 1, cap: "Scan with your iPhone camera", sub: "Or search the App Store for “WireGuard”" },
+      { art: Art.store({ name: "WireGuard", subtitle: "WireGuard Development Team", tile: "red", icon: "shieldCheck", hl: 2 }), n: 2, cap: "Tap Get" },
+    ],
+    status: { kind: "wait", text: "Waiting for WireGuard…", sub: "continues by itself" },
+    watch: (d) => Boolean(d.apps && d.apps.wireGuard),
+    alternates: [
+      ["It’s installed but nothing happens", ["Unlock the iPhone and check the cable is still in."]],
+      ["I already use a VPN", ["You can keep it. iOS runs one VPN at a time, so the daily refresh turns yours off for a minute. If yours doesn’t come back by itself, turn it on again."]],
+      ["The App Store doesn’t have WireGuard", [`It’s missing in a few countries, such as China. ${nuvioName} is installed and works, but can’t renew itself there.`, "Plug the iPhone in and run <b>Repair</b> here before every 7 days are up. Everything in it stays."]],
+    ],
+  },
   {
+    id: "wireguard-file",
+    title: `Let ${nuvioName} set WireGuard up`,
+    lead: `${nuvioName} makes a small file for WireGuard, just for this iPhone.`,
+    cards: [
+      { art: Art.appForm({ title: "Connect this iPhone to itself", fields: [], cta: "Add to WireGuard", hl: 1 }), n: 1, cap: `Open ${nuvioName} and tap Add to WireGuard`, sub: "It shows this first, before anything else" },
+      { art: Art.icon("wireguard", { hl: 2 }), n: 2, cap: "Choose WireGuard", sub: "In the row of apps. Not there? Swipe the row and tap More" },
+      { art: Art.alert({ title: "“WireGuard” Would Like to Add VPN Configurations", message: "All network activity on this iPhone may be filtered or monitored when using VPN.", buttons: [{ label: "Allow", bold: true, hl: 3 }, { label: "Don’t Allow" }] }), n: 3, cap: "Tap Allow and enter your passcode", sub: "iOS shows this for every VPN app" },
+    ],
+    ...noConnectionFile,
+    buttons: [{ label: "WireGuard shows NuvioZ" }],
+    alternates: [
+      [`${nuvioName} won’t open (“Untrusted Developer”)`, ["Go back to “Trust your Apple Account” and trust it in System Settings."]],
+      ["Nuvio Z didn’t show “Connect this iPhone to itself”", ["It’s also in Nuvio Z’s own settings: open <span class=path>Settings › Keep Nuvio Z working</span> and tap the VPN row."]],
+      ["I tapped “Don’t Allow”", ["Tap <b>Add to WireGuard</b> in Nuvio Z again, then <b>Allow</b>."]],
+      ["WireGuard says the name is already taken", ["NuvioZ is there from before. In WireGuard, tap it, choose <b>Delete tunnel</b>, then tap <b>Add to WireGuard</b> in Nuvio Z again."]],
+    ],
+  },
+  {
+    id: "wireguard-on",
+    title: "Turn NuvioZ on",
+    lead: "Only this once by hand. From tomorrow the daily refresh turns it on and off by itself.",
+    cards: [
+      { art: Art.list([{ header: "WireGuard", rows: [{ label: "NuvioZ", toggle: true, hl: 1 }] }]), n: 1, cap: "In WireGuard, turn on NuvioZ" },
+      { art: Art.icon("nuvio", { hl: 2 }), n: 2, cap: `Go back to ${nuvioName}` },
+      { art: Art.list([{ rows: [{ label: "Connected", value: "✓", chev: false, hl: 3 }] }]), n: 3, cap: "Check it says Connected", sub: "It takes a few seconds" },
+    ],
+    buttons: [{ label: "It says Connected" }],
+    alternates: [
+      ["It keeps waiting for the connection", ["Check NuvioZ is still on in WireGuard: another VPN turns it off.", "Turn on Wi-Fi.", "Close Nuvio Z completely and open it again."]],
+    ],
+  }] : [
+  ...(direct ? [] : [{
     id: "localdevvpn",
     // Apple took it off the App Store around 2026-12-09. Only someone who had it before can still download it.
     title: "Get LocalDevVPN back from your purchases",
-    lead: direct
-      ? `${nuvioName} renews itself through it. Apple removed it from the App Store in December, but if you’ve ever had it you can still download it again.`
-      : "SideStore refreshes your apps through it. Apple removed it from the App Store in December, but if you’ve ever had it you can still download it again.",
+    lead: "SideStore refreshes your apps through it. Apple removed it from the App Store in December, but if you’ve ever had it you can still download it again.",
     cards: [
       { art: Art.list([{ header: "App Store account", rows: [{ label: "Purchased", hl: 1 }] }]), n: 1, cap: "In the App Store, tap your picture, then Purchased", sub: "On some versions it’s called Apps. Search it for “LocalDevVPN”" },
       { art: Art.store({ name: "LocalDevVPN", subtitle: "Utilities", tile: "green", icon: "shieldCheck", hl: 2 }), n: 2, cap: "Download it", sub: "The button is a cloud if you’ve had it before" },
@@ -259,11 +318,9 @@ function buildSteps(ctx) {
     status: { kind: "wait", text: "Waiting for LocalDevVPN…", sub: "continues by itself" },
     watch: (d) => Boolean(d.apps && d.apps.localDevVpn),
     alternates: [
-      ["I’ve never had it", direct
-        ? [`${nuvioName} is installed and works, but it can’t renew itself without LocalDevVPN.`, "Until there’s another way, plug the iPhone in and run <b>Repair</b> here before every 7 days are up. Everything in it stays."]
-        : ["SideStore can’t refresh your apps without it. Plug the iPhone in and install again here before every 7 days are up."]],
+      ["I’ve never had it", ["SideStore can’t refresh your apps without it. Go back to the first screen and install Nuvio Z directly instead: that way doesn’t need it."]],
     ],
-  },
+  }]),
   {
     id: "vpn-connect",
     title: "Connect LocalDevVPN",
@@ -281,23 +338,21 @@ function buildSteps(ctx) {
       ["It asks to add a VPN configuration", ["Tap <b>Allow</b>. It doesn’t send your internet anywhere; it only lets apps reach this iPhone itself."]],
     ],
   },
+  ]),
   ...(direct ? [{
     id: "open",
-    title: `Open ${nuvioName} and renew it once`,
+    title: wireGuard ? `Renew ${nuvioName} once` : `Open ${nuvioName} and renew it once`,
     lead: "Apps from a free Apple Account stop opening after 7 days unless they’re renewed. Nuvio Z does that itself; it needs your account once.",
     cards: [
-      { art: Art.icon("nuvio", { hl: 1 }), n: 1, cap: `Open ${nuvioName}`, sub: "With LocalDevVPN still connected" },
-      { art: Art.appForm({ title: "Keep Nuvio Z working", fields: [EMAIL, "••••••••••"], cta: "Renew now", hl: 2 }), n: 2, cap: "Sign in and tap Renew now", sub: "Nuvio Z shows this first, before anything else" },
+      { art: Art.icon("nuvio", { hl: 1 }), n: 1, cap: `Open ${nuvioName}`, sub: `With ${VPN} still ${wireGuard ? "on" : "connected"}` },
+      { art: Art.appForm({ title: "Your Apple Account", fields: [EMAIL, "••••••••••"], cta: "Renew now", hl: 2 }), n: 2, cap: "Sign in and tap Renew now", sub: "Nuvio Z shows this first, before anything else" },
     ],
-    liveStatus: (d) => d.nuvioPairing === false
-      ? { kind: "warn", text: `${nuvioName} is missing its connection file.`, sub: `Keep the iPhone plugged in and ${CLICK.toLowerCase()} Add it again below.` }
-      : null,
+    ...noConnectionFile,
     buttons: [{ label: "Next" }],
-    links: [{ label: "Add it again", action: "placeNuvioPairing" }],
     alternates: [
       [`${nuvioName} won’t open (“Untrusted Developer”)`, ["Go back to “Trust your Apple Account” and trust it in System Settings."]],
       ["Nuvio Z didn’t show “Keep Nuvio Z working”", ["It’s also in Nuvio Z’s own settings, under Keep Nuvio Z working."]],
-      [`${nuvioName} says it can’t reach the iPhone`, ["Open LocalDevVPN and check it says Connected, then try again.", `Keep the iPhone plugged in here and ${CLICK.toLowerCase()} <b>Add it again</b>.`]],
+      [`${nuvioName} says it can’t reach the iPhone`, [wireGuard ? "Open WireGuard and check NuvioZ is on, then try again." : "Open LocalDevVPN and check it says Connected, then try again.", `Keep the iPhone plugged in here and ${CLICK.toLowerCase()} <b>Add the connection file again</b>.`]],
     ],
   },
   {
@@ -322,26 +377,29 @@ function buildSteps(ctx) {
         art: Art.list([{ header: "Get Started", rows: [{ label: "Create New Shortcut", link: true, chev: false, hl: 1 }] }]) },
       { text: "In Search Actions, type “Set VPN” and tap it",
         art: Art.editor({ search: "Set VPN", results: [{ label: "Set VPN", hl: 1 }] }) },
-      { text: "Tap the blue “VPN” and choose LocalDevVPN", sub: "The action now reads “Connect to LocalDevVPN”. Not in the list? Open LocalDevVPN, tap Connect once, then try again.",
+      { text: `Tap the blue “VPN” and choose ${VPN}`, sub: `The action now reads “Connect to ${VPN}”. Not in the list? ${wireGuard ? "Turn NuvioZ on in WireGuard once" : "Open LocalDevVPN, tap Connect once"}, then try again.`,
         art: Art.editor({ actions: [{ parts: ["Connect to ", { t: "VPN", hl: 1 }] }] }) },
       { text: "Search “Refresh Nuvio Z” and tap it", sub: "It’s listed under Nuvio Z. Not there? Open Nuvio Z once, then search again.",
-        art: Art.editor({ actions: [{ parts: ["Connect to ", { t: "LocalDevVPN" }] }], search: "Refresh Nuvio Z", results: [{ label: "Refresh Nuvio Z", icon: "nuvio", hl: 1 }] }) },
+        art: Art.editor({ actions: [{ parts: ["Connect to ", { t: VPN }] }], search: "Refresh Nuvio Z", results: [{ label: "Refresh Nuvio Z", icon: "nuvio", hl: 1 }] }) },
       { text: "Tap the arrow on Refresh Nuvio Z and turn off Show When Run",
-        art: Art.editor({ actions: [{ parts: ["Connect to ", { t: "LocalDevVPN" }] }, { icon: "nuvio", parts: ["Refresh Nuvio Z"], toggle: { label: "Show When Run", on: false, hl: 1 } }] }) },
+        art: Art.editor({ actions: [{ parts: ["Connect to ", { t: VPN }] }, { icon: "nuvio", parts: ["Refresh Nuvio Z"], toggle: { label: "Show When Run", on: false, hl: 1 } }] }) },
       { text: "Search “Set VPN” again and tap it",
-        art: Art.editor({ actions: [{ parts: ["Connect to ", { t: "LocalDevVPN" }] }, { icon: "nuvio", parts: ["Refresh Nuvio Z"] }], search: "Set VPN", results: [{ label: "Set VPN", hl: 1 }] }) },
-      { text: "In the new action, tap “Connect” and choose Disconnect, then tap “VPN” and choose LocalDevVPN",
-        art: Art.editor({ actions: [{ parts: ["Connect to ", { t: "LocalDevVPN" }] }, { icon: "nuvio", parts: ["Refresh Nuvio Z"] }, { parts: [{ t: "Disconnect", hl: 1 }, " from ", { t: "LocalDevVPN" }] }] }) },
+        art: Art.editor({ actions: [{ parts: ["Connect to ", { t: VPN }] }, { icon: "nuvio", parts: ["Refresh Nuvio Z"] }], search: "Set VPN", results: [{ label: "Set VPN", hl: 1 }] }) },
+      { text: `In the new action, tap “Connect” and choose Disconnect, then tap “VPN” and choose ${VPN}`,
+        art: Art.editor({ actions: [{ parts: ["Connect to ", { t: VPN }] }, { icon: "nuvio", parts: ["Refresh Nuvio Z"] }, { parts: [{ t: "Disconnect", hl: 1 }, " from ", { t: VPN }] }] }) },
       { text: "Tap ✓ at the top right", sub: "Then in Nuvio Z tap “Done, it’s set up”.",
-        art: Art.editor({ actions: [{ parts: ["Connect to ", { t: "LocalDevVPN" }] }, { icon: "nuvio", parts: ["Refresh Nuvio Z"] }, { parts: [{ t: "Disconnect" }, " from ", { t: "LocalDevVPN" }] }], done: 1 }) },
+        art: Art.editor({ actions: [{ parts: ["Connect to ", { t: VPN }] }, { icon: "nuvio", parts: ["Refresh Nuvio Z"] }, { parts: [{ t: "Disconnect" }, " from ", { t: VPN }] }], done: 1 }) },
     ],
     buttons: [{ label: "Next", action: "guideNext" }],
+    links: [{ label: wireGuard ? "I use LocalDevVPN" : "I use WireGuard", action: "otherVpn" }],
     alternates: [
       ["I don’t see Automation", ["It’s the middle tab at the bottom of the Shortcuts app.", "On an iPad it may be in the sidebar."]],
       ["Run Immediately isn’t on the screen", ["Scroll down below Repeat: it’s the second of Run After Confirmation and Run Immediately."]],
       ["“Refresh Nuvio Z” isn’t in the action list", ["Open Nuvio Z once, then search the actions again.", "Search for “Nuvio”: the action is listed under the app."]],
-      ["LocalDevVPN isn’t in the VPN list", ["Open LocalDevVPN and tap Connect once, so iOS knows about it. Then tap VPN in the action again."]],
-      ["Do I need a Wait action?", ["No. Refresh Nuvio Z waits for LocalDevVPN to connect, and Disconnect runs only after the renewal has finished."]],
+      [`${VPN} isn’t in the VPN list`, wireGuard
+        ? ["Open WireGuard and turn NuvioZ on once, so iOS knows about it. Then tap VPN in the action again.", "WireGuard doesn’t show NuvioZ? In Nuvio Z, open <span class=path>Settings › Keep Nuvio Z working</span> and tap the VPN row to add it."]
+        : ["Open LocalDevVPN and tap Connect once, so iOS knows about it. Then tap VPN in the action again."]],
+      ["Do I need a Wait action?", ["No. Refresh Nuvio Z waits for the VPN to connect, and Disconnect runs only after the renewal has finished."]],
       ["How do I know it works?", ["In Nuvio Z, Settings › Keep Nuvio Z working shows the last renewal. After the first daily run it says “by the daily refresh”."]],
       ["I want to do this later", ["Nuvio Z keeps asking when it opens until it’s done. The steps are also in Nuvio Z under Settings › Keep Nuvio Z working."]],
     ],

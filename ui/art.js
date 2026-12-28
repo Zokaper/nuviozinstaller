@@ -16,15 +16,16 @@ const cls = (...names) => `class="${names.filter(Boolean).join(" ")}"`;
 const panel = (kind, inner) => `<div class="panel ${kind}"><div class="fit">${inner}</div></div>`;
 
 // Settings icon colours, as iOS uses them.
-const TILE = { gray: "#8e8e93", blue: "#0a84ff", green: "#34c759" };
+const TILE = { gray: "#8e8e93", blue: "#0a84ff", green: "#34c759", red: "#88171a" };
 
 const Art = {
-  /** A Home Screen icon with its label. kind: settings | sidestore | nuvio | localdevvpn */
+  /** A Home Screen icon with its label. kind: settings | sidestore | nuvio | localdevvpn | wireguard */
   icon(kind, { hl, done, bare } = {}) {
-    const inner = { settings: Icons.settings, sidestore: '<span class="letter">S</span>', nuvio: `<img src="${NUVIO_ICON}" alt="">`, localdevvpn: Icons.shieldCheck }[kind];
+    const inner = { settings: Icons.settings, sidestore: '<span class="letter">S</span>', nuvio: `<img src="${NUVIO_ICON}" alt="">`, localdevvpn: Icons.shieldCheck, wireguard: Icons.shieldCheck }[kind];
     const style = kind === "sidestore" ? ' style="background:linear-gradient(150deg,#8f78ff,#5a3fd8)"'
-      : kind === "localdevvpn" ? ' style="background:linear-gradient(150deg,#4cd964,#28a745)"' : "";
-    const label = { settings: "Settings", sidestore: "SideStore", nuvio: "Nuvio Z", localdevvpn: "LocalDevVPN" }[kind];
+      : kind === "localdevvpn" ? ' style="background:linear-gradient(150deg,#4cd964,#28a745)"'
+      : kind === "wireguard" ? ` style="background:${TILE.red}"` : "";
+    const label = { settings: "Settings", sidestore: "SideStore", nuvio: "Nuvio Z", localdevvpn: "LocalDevVPN", wireguard: "WireGuard" }[kind];
     const check = done ? `<span class="checkmark">${Icons.check}</span>` : "";
     const tile = `<div ${cls("appicon", kind === "settings" && "settings", hl && "hl")}${style}>${inner}${badge(hl)}${check}</div>`;
     return bare ? tile : panel("wall", `${tile}<div class="icon-label">${label}</div>`);

@@ -7,7 +7,7 @@ use qrcode::{Color, EcLevel, QrCode};
 
 /// What each code opens. Keep in step with the steps that show them (`ui/steps.js`).
 const CODES: &[(&str, &str)] = &[
-    ("localDevVpn", "https://apps.apple.com/app/localdevvpn/id6755608044"),
+    ("wireGuard", "https://apps.apple.com/app/wireguard/id1441195209"),
     // The old assistant's deep link (iosSetup SourceLink.kt): the Camera offers "Open in SideStore", which adds the source.
     ("sideStoreSource", "sidestore://source?url=https%3A%2F%2Fraw.githubusercontent.com%2FZokaper%2Fnuvio-z%2Fmain%2Fdistribution%2Fsidestore%2Fsource.json"),
 ];

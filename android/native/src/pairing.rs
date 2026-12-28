@@ -278,6 +278,7 @@ pub struct AppInfo {
 pub struct Apps {
     pub sidestore: Option<AppInfo>,
     pub local_dev_vpn: Option<AppInfo>,
+    pub wire_guard: Option<AppInfo>,
     pub nuvio_stable: Option<AppInfo>,
     pub nuvio_debug: Option<AppInfo>,
 }
@@ -336,6 +337,8 @@ pub async fn status(
             &mut apps.sidestore
         } else if lower.starts_with("com.jkcoxson.localdevvpn") {
             &mut apps.local_dev_vpn
+        } else if lower == "com.wireguard.ios" {
+            &mut apps.wire_guard
         } else if lower.starts_with("com.nuvio.app.z.debug") {
             &mut apps.nuvio_debug
         } else if lower == "com.nuvio.app.z" || lower.starts_with("com.nuvio.app.z.") {

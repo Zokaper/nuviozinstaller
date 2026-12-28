@@ -35,6 +35,8 @@ if (params.get("update")) ctx.update = { version: "3.2.0", important: params.get
 // `?repair=1` the Repair path. `?g=4` opens a walkthrough (the daily refresh) at its fifth step.
 if (params.get("repair")) ctx.mode = "repair";
 ctx.guideAt = Number(params.get("g")) || 0;
+// `?localdevvpn=1` an iPhone that still has LocalDevVPN; without it the screens are WireGuard's.
+if (params.get("localdevvpn")) ctx.useLocalDevVpn = true;
 const invoke = (cmd, args) => tauri.core.invoke(cmd, args);
 
 let byId, walk, total;
@@ -43,6 +45,8 @@ function rebuild() {
   byId = Object.fromEntries(steps.map((s) => [s.id, s]));
   walk = steps.filter((s) => !s.base && !s.like && !s.side);
   total = walk.length - 1; // "done" is not a step
+  // "I see something else" on any step: the same screen with its sheet open.
+  for (const s of steps) if (s.alternates) byId[`${s.id}-help`] ??= { id: `${s.id}-help`, base: s.id, sheet: true };
 }
 rebuild();
 let current = byId[params.get("step")] ? params.get("step") : "welcome";
@@ -152,7 +156,7 @@ async function buildReport() {
       ? `Android: USB host ${yes(dev.usbHost)}, iPhones on USB ${dev.usbDevices ?? 0}, USB access ${yes(dev.usbPermission)}`
       : `Computer: Apple software ${yes(dev.usbmuxdReachable)}, iPhones on USB ${dev.usbDevices ?? 0}`,
     `iPhone: trusted ${yes(dev.trusted)}, iOS ${dev.iosVersion || "?"}, Developer Mode ${yes(dev.developerMode)}`,
-    `Apps: LocalDevVPN ${apps.localDevVpn ? "yes" : "no"}, Nuvio Z ${apps.nuvioStable?.version || "no"}, Nuvio Z Debug ${apps.nuvioDebug?.version || "no"}, SideStore ${apps.sidestore ? "yes" : "no"}`,
+    `Apps: WireGuard ${apps.wireGuard ? "yes" : "no"}, LocalDevVPN ${apps.localDevVpn ? "yes" : "no"}, Nuvio Z ${apps.nuvioStable?.version || "no"}, Nuvio Z Debug ${apps.nuvioDebug?.version || "no"}, SideStore ${apps.sidestore ? "yes" : "no"}`,
     `Connection files: Nuvio Z ${yes(dev.nuvioPairing)}, SideStore ${dev.pairing}`,
     `Sign-in: remembered account ${yes(d.rememberedAccount)}, sign-in identity ${yes(d.anisetteIdentity)}, signing key ${yes(d.signingKey)}`,
     `Sign-in servers: ${d.anisetteServers.map((s) => `${new URL(s.server).host} ${s.reachable ? "ok" : "down"}`).join(", ")}`,
@@ -184,6 +188,8 @@ function goTo(id) {
 
 function render() {
   rebuild();
+  // The phone's VPN app changed while its own steps were showing (LocalDevVPN deleted, or got back).
+  if (!byId[current]) current = byId["vpn-connect"] ? "vpn-connect" : "wireguard";
   const view = byId[current];
   const step = view.base ? { ...byId[view.base], ...view, id: view.base } : view;
   const index = walk.findIndex((s) => s.id === (step.like || step.id));
@@ -257,7 +263,6 @@ async function act(action, step, index) {
       return goTo(walk[1].id);
     case "alternates":
       current = `${step.id}-help`;
-      byId[current] ??= { id: current, base: step.id, sheet: true };
       return render();
     case "backToSignIn": return goTo("signin");
     case "revokeCertificates":
@@ -289,6 +294,7 @@ async function act(action, step, index) {
       ctx.mode = "install";
       return render();
     case "automationAgain": return goTo("automation");
+    case "otherVpn": ctx.useLocalDevVpn = !ctx.useLocalDevVpn; ctx.vpnPicked = true; return render();
     case "dismissUpdate": ctx.updateDismissed = true; flash = null; return render();
     case "copyReport":
       if (!ctx.live) return;
