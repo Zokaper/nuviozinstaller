@@ -21,7 +21,7 @@ hex = "0.4"
 # Same as isideload 0.6.4: matching a certificate to our key, and signing an update with what is on the phone.
 rsa = "0.9.9"
 x509-cert = "0.2.5"
-apple-codesign-quick = "0.1.0"
+apple-codesign-quick = "0.2.0"
 # Same as isideload 0.4.6: reading and unpacking IPAs.
 zip = { version = "8.3", default-features = false, features = ["deflate"] }
 # The phone-only end of the WireGuard tunnel (src/loopback.rs).

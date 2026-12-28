@@ -100,6 +100,9 @@ pub fn classify(text: &str) -> SignInError {
     let lower = text.to_lowercase();
     let kind = match code {
         Some(-80045) => SignInErrorKind::Refused,
+        // From 2026-12-26 Apple also said it to every account, known or not, when the request didn't name the app it
+        // came from. The first step carries no password, so there it can't mean a wrong one: blame Apple, not the person.
+        _ if identity::refused_unseen(text) => SignInErrorKind::Refused,
         // -20970 "Your account information was entered incorrectly": seen from Apple on 2026-10-17 for an unknown account.
         Some(-20101) | Some(-22406) | Some(-20970) => SignInErrorKind::WrongPassword,
         Some(-20209) => SignInErrorKind::Locked,
@@ -241,6 +244,10 @@ pub async fn sign_in_with<C: TwoFactorCallback + Clone>(email: &str, password: &
     let store = SecretStorage::new();
     let pinned = store.retrieve(identity::SERVER).ok().flatten().filter(|s| s.starts_with("https://"));
     let before = identity_fingerprint();
+    // A new identity always ends at Apple's code: don't send one to somebody who isn't looking.
+    if unattended && before.is_none() {
+        return Err(SignInError::new(SignInErrorKind::CodeNeeded, "Apple needs a code for this device again. Renew once by hand."));
+    }
     let order = identity::server_order(&signing.servers, pinned.as_deref(), before.is_some(), unattended);
     let mut used = None;
     let result = sign_in_on(email, password, &order, &signing.client, two_factor, choose, unattended, &mut used).await;
@@ -370,6 +377,7 @@ mod tests {
         assert_eq!(classify("Auth error -20101: Your Apple Account or password was incorrect.").kind, SignInErrorKind::WrongPassword);
         assert_eq!(classify("Auth error -21669: Incorrect verification code.").kind, SignInErrorKind::WrongCode);
         assert_eq!(classify("Auth error -20970: Your account information was entered incorrectly.").kind, SignInErrorKind::WrongPassword);
+        assert_eq!(classify(" ● GrandSlam error during initial login request\n │\n ● Auth error -20970: Your account information was entered incorrectly.").kind, SignInErrorKind::Refused);
         assert_eq!(classify("anisette server returned an error: HTTP status server error (503 Service Temporarily Unavailable)").kind, SignInErrorKind::ServerUnavailable);
         assert_eq!(classify("Developer error 7460: You already have a current iOS Development certificate").kind, SignInErrorKind::CertificateLimit);
         assert_eq!(classify("something new").kind, SignInErrorKind::Other);

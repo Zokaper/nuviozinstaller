@@ -79,7 +79,7 @@ pub(crate) async fn sign_and_install(signer: &mut Signer, ipa: PathBuf, progress
     progress(Stage::Sign, 0.0);
     let phone = device::connect("nuvioz-install").await.map_err(|e| failed(Stage::Sign, e))?;
     signer
-        .install_app(&phone.provider, ipa, false, Some(|f: f32| {
+        .install_app(&phone.provider, ipa, Some(|f: f32| {
             progress(Stage::Sign, f);
             std::future::ready(())
         }), None)

@@ -37,12 +37,12 @@ const USER_AGENT: &str = "akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0";
 pub const CONFIG_URL: &str = "https://raw.githubusercontent.com/Zokaper/nuviozinstaller/main/signing.json";
 const CONFIG_SCHEMA: u32 = 1;
 
-/// The key isideload up to 0.4.6 kept the identity under.
-const OLD_STATE_KEY: &str = "anisette_state";
-/// The client info the saved identity was made with: JSON, or `FROM_SERVER`.
+/// Where isideload up to 0.4.6, and 0.5 to 0.6.4, kept the identity. Both are worthless since 2026-12-26: Apple then began
+/// to ask every request which app it comes from and for a serial number, also when an identity is made, and refuses
+/// one made without them (-29004). They are deleted, and the next sign-in by hand makes a new one.
+const RETIRED_STATE_KEYS: [&str; 2] = ["anisette_state", "ani_state"];
+/// The client info the saved identity was made with, as JSON.
 pub const CLIENT: &str = "anisette_client";
-/// Identities from isideload 0.4.6 used whatever their server reported, and must go on doing so.
-const FROM_SERVER: &str = "server";
 /// The server that made the saved identity (see `server_order`).
 pub const SERVER: &str = "anisette_server";
 
@@ -106,12 +106,12 @@ impl Signing {
 
 /// Whether this device has an identity.
 pub fn exists(store: &dyn SideloadingStorage) -> bool {
-    [ANISETTE_STATE_KEY, OLD_STATE_KEY].iter().any(|key| state(store, key).is_some())
+    state(store, ANISETTE_STATE_KEY).is_some()
 }
 
 /// The identity itself, to tell whether a sign-in changed it.
 pub fn saved(store: &dyn SideloadingStorage) -> Option<Vec<u8>> {
-    state(store, ANISETTE_STATE_KEY).or_else(|| state(store, OLD_STATE_KEY))
+    state(store, ANISETTE_STATE_KEY)
 }
 
 fn state(store: &dyn SideloadingStorage, key: &str) -> Option<Vec<u8>> {
@@ -120,22 +120,8 @@ fn state(store: &dyn SideloadingStorage, key: &str) -> Option<Vec<u8>> {
 
 /// Forgets the identity: the next sign-in makes a new one, which Apple treats as a new device (it asks for a code).
 pub fn reset(store: &dyn SideloadingStorage) -> Result<(), Report> {
-    for key in [SERVER, CLIENT, OLD_STATE_KEY, ANISETTE_STATE_KEY] {
+    for key in [SERVER, CLIENT, ANISETTE_STATE_KEY].iter().chain(&RETIRED_STATE_KEYS) {
         store.delete(key)?;
-    }
-    Ok(())
-}
-
-/// Moves an identity made by isideload 0.4.6 to the key 0.6 reads. Without this every iPhone already set up would
-/// look like a new device after updating, and its next unattended renewal would stop at Apple's code.
-fn adopt_old(store: &dyn SideloadingStorage) -> Result<(), Report> {
-    if state(store, ANISETTE_STATE_KEY).is_some() {
-        return Ok(());
-    }
-    if let Some(old) = state(store, OLD_STATE_KEY) {
-        store.store(CLIENT, FROM_SERVER)?;
-        store.store_data(ANISETTE_STATE_KEY, &old)?;
-        store.delete(OLD_STATE_KEY)?;
     }
     Ok(())
 }
@@ -143,9 +129,11 @@ fn adopt_old(store: &dyn SideloadingStorage) -> Result<(), Report> {
 /// The client info to sign in with: the saved identity's own (`None`: its server's), or `current` for a new one,
 /// remembered before the identity is made.
 fn client_for(store: &dyn SideloadingStorage, current: &Client) -> Result<Option<Client>, Report> {
-    adopt_old(store)?;
     if state(store, ANISETTE_STATE_KEY).is_some() {
         return Ok(store.retrieve(CLIENT)?.and_then(|saved| serde_json::from_str(&saved).ok()));
+    }
+    for key in RETIRED_STATE_KEYS {
+        store.delete(key)?;
     }
     store.store(CLIENT, &serde_json::to_string(current).unwrap_or_default())?;
     Ok(Some(current.clone()))
@@ -181,6 +169,12 @@ pub fn server_order(servers: &[String], pinned: Option<&str>, has_identity: bool
 pub fn refused(error: &str) -> bool {
     let lower = error.to_lowercase();
     lower.contains("error -29004") || lower.contains("environment mismatch") || turned_away(error)
+}
+
+/// "Your account information was entered incorrectly" at the first step of a sign-in, which carries no password.
+pub fn refused_unseen(error: &str) -> bool {
+    let error = error.to_lowercase();
+    error.contains("error -20970") && error.contains("initial login request")
 }
 
 /// Apple's sign-in address answered with a bare 503.
@@ -274,18 +268,18 @@ mod tests {
     }
 
     #[test]
-    fn an_identity_from_before_the_upgrade_is_kept_with_its_servers_client_info() {
+    fn an_identity_apple_no_longer_takes_is_dropped_not_adopted() {
         let store = InMemoryStorage::new();
-        store.store_data(OLD_STATE_KEY, b"already trusted by Apple").unwrap();
-        store.store(SERVER, "https://new.ani.sidestore.io").unwrap();
-        assert!(exists(&store));
-        let before = saved(&store);
-        assert_eq!(client_for(&store, &Signing::built_in().client).unwrap(), None);
-        assert_eq!(store.retrieve_data(ANISETTE_STATE_KEY).unwrap().as_deref(), Some(&b"already trusted by Apple"[..]));
-        assert_eq!(saved(&store), before, "moving it is not a new identity");
-        assert_eq!(store.retrieve(OLD_STATE_KEY).unwrap(), None);
-        // And it stays that way on every later sign-in.
-        assert_eq!(client_for(&store, &Signing::built_in().client).unwrap(), None);
+        for key in RETIRED_STATE_KEYS {
+            store.store_data(key, b"made without a serial number").unwrap();
+        }
+        store.store(CLIENT, "server").unwrap();
+        assert!(!exists(&store), "nobody may try to renew with it");
+        let now = Signing::built_in().client;
+        assert_eq!(client_for(&store, &now).unwrap(), Some(now));
+        for key in RETIRED_STATE_KEYS {
+            assert_eq!(store.retrieve_data(key).unwrap(), None);
+        }
     }
 
     #[test]

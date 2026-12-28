@@ -12,7 +12,7 @@
 [package]
 edition = "2024"
 name = "isideload"
-version = "0.6.4"
+version = "1.0.2"
 authors = ["Nicholas Sharp <nab@nabdev.me>"]
 build = false
 autolib = false
@@ -63,7 +63,7 @@ version = "0.9.4"
 version = "0.11.1"
 
 [dependencies.apple-codesign-quick]
-version = "0.1.0"
+version = "0.2.0"
 
 [dependencies.async-trait]
 version = "0.1.92"
@@ -106,12 +106,8 @@ default-features = false
 version = "0.0.1"
 
 [dependencies.keyring]
-version = "3.6.3"
-features = [
-    "apple-native",
-    "linux-native-sync-persistent",
-    "windows-native",
-]
+version = "4.2.0"
+features = ["v1"]
 optional = true
 
 [dependencies.p12-keystore]
@@ -138,6 +134,9 @@ features = [
 ]
 default-features = false
 
+[dependencies.regex]
+version = "1.13.2"
+
 [dependencies.reqwest]
 version = "0.13.5"
 features = [
@@ -152,6 +151,7 @@ default-features = false
 
 [dependencies.reqwest-middleware]
 version = "0.5.2"
+features = ["json"]
 
 [dependencies.rootcause]
 version = "0.13.0"

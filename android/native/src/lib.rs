@@ -2,7 +2,7 @@
 use serde::Serialize;
 use std::collections::BTreeMap;
 
-pub const VERSION: &str = "nuvio-z-installer-android/0.6.0 isideload/0.6.4+android rustls-platform-verifier/0.7.1 rusbmux/0.3.0+nuvio idevice/0.1.68 nusb/0.2.8";
+pub const VERSION: &str = "nuvio-z-installer-android/0.6.0 isideload/1.0.2+android rustls-platform-verifier/0.7.1 rusbmux/0.3.0+nuvio idevice/0.1.68 nusb/0.2.8";
 #[cfg(target_os = "android")]
 mod android_network;
 #[cfg(target_os = "android")]

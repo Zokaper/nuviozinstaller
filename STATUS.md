@@ -5,6 +5,21 @@ Last updated: 2026-12-24
 | `main` | `3.1.0-alpha.1` | Published for Windows, universal Mac and signed Android; real self-update tests deferred |
 | `claude/signing-fix` | `3.1.0-alpha.2` | Renewal and sign-in fixes, isideload 0.6.4. Not released; nothing in it has run on an iPhone yet |
 
+## Apple refuses every sign-in made before 2026-12-26 (found 2026-12-28, `claude/wireguard-renewal`)
+
+- **What happens.** Apple now wants every sign-in request to name the app it comes from and to carry a serial number.
+  Without them it answers `-20970 "Your account information was entered incorrectly"` to every account, at the first
+  step, which carries no password. Before that it was a bare 503 or -29004. The published `3.1.0-alpha.1` and every
+  iPhone copy with an older signer are affected: they cannot sign in or renew. SideStore and iloader had the same.
+- **Fix.** isideload 1.0.2 (iloader 2.4.8). Measured with `core/examples/init_probe.rs`, which sends only the first step:
+  0.6.4 got -20970 on three servers, 1.0.2 got the password step on the same three.
+- **Identities made earlier are dropped.** One made without a serial number got -29004 from the new requests (fresh ones,
+  two servers; a long-trusted one was not tried, isideload itself also moved to a new key). So **every iPhone needs one
+  renewal by hand, with a code from Apple.** Unattended renewals say so instead of asking Apple.
+- A single 503 is no longer final: asked again for 10 seconds, then checked whether Apple is down for everybody.
+- An address Apple doesn't know now gets `-1 "Unexpected response from IDMS Server"`, which we show as it is.
+- Not proven yet: a complete sign-in with 1.0.2, and signing and installing with its new entitlement handling.
+
 ## Renewal and sign-in repair (2026-12-24, `claude/signing-fix`)
 
 Report: a friend's iPhone could not renew. The app said, after a sign-in Apple accepted, "… is not registered to this

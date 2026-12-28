@@ -319,6 +319,8 @@ fn safe_failure(stage: &'static str, error: impl std::fmt::Display) -> Failure {
     let text = error.to_string().to_lowercase();
     let message = if crate::identity::refused(&text) {
         "Apple refused this device's sign-in identity; no attempt was made on the account"
+    } else if crate::identity::refused_unseen(&text) {
+        "Apple refused this anisette identity; retry with the next configured server"
     } else if text.contains("7460") || text.contains("certificate limit") {
         "Apple certificate limit; no certificate was revoked without an explicit choice"
     } else if text.contains("20101") || text.contains("20970") || text.contains("password") {
@@ -711,7 +713,6 @@ pub async fn perform(
         .sign_app(
             ipa,
             Some(team.clone()),
-            false,
             Some(|f: f32| {
                 status("signing", format!("Signing {name}: {:.0}%", f * 100.0));
                 std::future::ready(())

@@ -441,8 +441,9 @@ fn usable_profile<'a>(profiles: &'a [Vec<u8>], id: &str, key: &[u8], now: &str) 
 /// adds no days. Refuses when the new version has a bundle the installed one doesn't (that needs a new App ID).
 /// Returns the signed app and the team.
 pub async fn sign_with_installed(app_dir: &Path, app: PathBuf, key: &[u8], on_phone: &[Vec<u8>], now: String) -> Result<(PathBuf, String), String> {
-    use isideload::dev::app_ids;
+    use apple_codesign_quick::BundleInputs;
     use rsa::pkcs8::DecodePrivateKey;
+    use std::collections::BTreeMap;
     use x509_cert::der::Decode;
 
     let bundles = installed_bundles(app_dir)?;
@@ -459,15 +460,24 @@ pub async fn sign_with_installed(app_dir: &Path, app: PathBuf, key: &[u8], on_ph
         return Err(format!("this IPA would install as {main}, not as this app ({})", bundles[0].id));
     }
 
-    let mut wanted = vec![main.clone()];
-    wanted.extend(app.bundle.app_extensions().iter().filter_map(|e| e.bundle_identifier()).map(str::to_string));
+    // Each bundle with its place inside the app; the app itself is the empty path.
+    let mut wanted = vec![(main.clone(), PathBuf::new())];
+    for ext in app.bundle.app_extensions() {
+        let place = ext.bundle_dir.strip_prefix(&app.bundle.bundle_dir).map_err(|e| format!("{e}"))?.to_path_buf();
+        wanted.extend(ext.bundle_identifier().map(|id| (id.to_string(), place)));
+    }
     let mut certificate = None;
-    let mut signing: Vec<(String, app_ids::Profile, plist::Dictionary)> = Vec::new();
-    for id in &wanted {
+    let mut main_profile = None;
+    let mut signing: BTreeMap<PathBuf, BundleInputs> = BTreeMap::new();
+    for (id, place) in wanted {
+        let id = &id;
         let (bytes, profile, cert) = usable_profile(&profiles, id, key, &now).ok_or_else(|| format!("no usable profile for {id} on this iPhone"))?;
         let entitlements = profile.get("Entitlements").and_then(|v| v.as_dictionary()).cloned().ok_or("profile without entitlements")?;
         certificate.get_or_insert(cert);
-        signing.push((id.clone(), as_downloaded(bytes, &profile), entitlements));
+        if place.as_os_str().is_empty() {
+            main_profile = Some(as_downloaded(bytes, &profile));
+        }
+        signing.insert(place, BundleInputs { entitlements, profile: Some(bytes.to_vec()) });
     }
     let certificate = certificate.ok_or("no certificate")?;
     let identity = CertificateIdentity {
@@ -481,9 +491,8 @@ pub async fn sign_with_installed(app_dir: &Path, app: PathBuf, key: &[u8], on_ph
     for ext in app.bundle.app_extensions_mut() {
         ext.write_info().map_err(|e| format!("{e}"))?;
     }
-    let (_, main_profile, _) = signing.remove(0);
-    let team_named = DeveloperTeam { name: None, team_id: team.clone(), r#type: None, status: None };
-    sign::sign(&mut app, &identity, &main_profile, &mut signing, &None, &team_named, None::<fn(f32) -> std::future::Ready<()>>).await.map_err(|e| format!("{e}"))?;
+    let main_profile = main_profile.ok_or("no profile for the app itself")?;
+    sign::sign(&mut app, &identity, &main_profile, signing, None::<fn(f32) -> std::future::Ready<()>>).await.map_err(|e| format!("{e}"))?;
     Ok((app.bundle.bundle_dir.clone(), team))
 }
 
@@ -561,7 +570,7 @@ pub async fn install_update<C: TwoFactorCallback + Clone>(
         if incoming != installed {
             return Err(fail(format!("this IPA would install as {incoming}, not as this app ({installed})")));
         }
-        let (signed, _) = signer.sign_app(app.clone(), Some(team.clone()), false, Some(|f: f32| {
+        let (signed, _) = signer.sign_app(app.clone(), Some(team.clone()), Some(|f: f32| {
             progress("sign", f);
             std::future::ready(())
         }), None, None).await.map_err(|e| classify(&format!("{e}")))?;
